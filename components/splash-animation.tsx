@@ -43,29 +43,60 @@ const LETTER_OUTLINES = [
   "M317.498046875 158.41796875Q306.697265625 158.41796875 306.697265625 143.65234375Q306.697265625 129.296875 316.677734375 104.140625Q322.009765625 90.7421875 327.341796875 79.052734375Q319.138671875 77.48046875 313.123046875 77.48046875Q302.185546875 77.48046875 294.4609375 85.205078125Q293.3671875 85.95703125 292.751953125 85.95703125Q290.6328125 85.95703125 290.6328125 83.76953125Q290.6328125 82.744140625 290.974609375 81.9921875Q300.408203125 73.310546875 312.029296875 73.310546875Q320.369140625 73.37890625 329.255859375 74.951171875Q334.109375 64.697265625 338.962890625 55.810546875Q339.578125 54.51171875 341.013671875 54.51171875Q341.970703125 54.51171875 342.4833984375 55.5029296875Q342.99609375 56.494140625 342.99609375 56.904296875L342.791015625 57.861328125Q337.732421875 67.2265625 333.5625 75.83984375L338.826171875 77.0703125Q352.908203125 80.693359375 361.453125 80.693359375Q370.06640625 80.693359375 375.740234375 74.74609375Q376.35546875 73.994140625 377.44921875 73.994140625Q379.568359375 73.994140625 379.568359375 76.044921875L379.2265625 77.48046875Q371.43359375 85.205078125 361.248046875 85.205078125Q351.677734375 85.205078125 337.1171875 81.376953125Q334.24609375 80.625 331.580078125 80.009765625Q323.171875 97.646484375 318.455078125 111.66015625Q311.00390625 133.9453125 311.00390625 143.173828125Q311.00390625 153.701171875 316.951171875 153.701171875Q323.58203125 153.701171875 333.69921875 147.6171875Q343.81640625 141.533203125 359.94921875 128.33984375Q360.6328125 127.587890625 361.7265625 127.587890625Q363.50390625 127.587890625 363.50390625 129.98046875Q363.50390625 130.732421875 362.751953125 131.416015625Q330.896484375 158.41796875 317.498046875 158.41796875Z"
 ];
 
-export function SplashAnimation() {
+export function SplashAnimation({ ready = true }: { ready?: boolean }) {
   const maskId = "rainflower-" + useId().replace(/:/g, "");
   const [written, setWritten] = useState(false);
+  const [started, setStarted] = useState(false);
 
   useEffect(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setWritten(true);
-      return;
-    }
-    // Release the mask after writing to avoid Safari glyph/mask clipping.
+    if (!ready) return;
+    let cancelled = false;
+    let frameOne = 0, frameTwo = 0, settle = 0;
+    const begin = () => {
+      if (cancelled || document.visibilityState === "hidden") return;
+      frameOne = window.requestAnimationFrame(() => {
+        frameTwo = window.requestAnimationFrame(() => {
+          settle = window.setTimeout(() => {
+            if (cancelled || document.visibilityState === "hidden") return;
+            setWritten(window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+            setStarted(true);
+          }, 120);
+        });
+      });
+    };
+    let decoded = false;
+    const onVisible = () => { if (decoded) begin(); };
+    const image = new Image();
+    image.src = "/images/splash-rainflower-v1.webp";
+    void image.decode().catch(() => undefined).then(() => {
+      decoded = true;
+      begin();
+    });
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frameOne);
+      window.cancelAnimationFrame(frameTwo);
+      window.clearTimeout(settle);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [ready]);
+
+  useEffect(() => {
+    if (!started || written) return;
     const timer = window.setTimeout(() => setWritten(true), 1900);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [started, written]);
 
   return (
-    <div className="rainflower-stage" aria-hidden="true">
+    <div className="rainflower-stage" aria-hidden="true" style={{ position: "absolute", inset: 0, overflow: "hidden", background: "#a4b4c8", pointerEvents: "none" }}>
       <div className="rainflower-background" />
-      <div className="rainflower-title">
+      <div className="rainflower-title" style={{ visibility: started ? "visible" : "hidden", color: "#7b88a2", opacity: 0.97 }}>
         <svg viewBox="-26.5 0 500 240" className="rainflower-hand" focusable="false">
           <defs>
             <mask id={maskId} maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse" x="-100" y="-100" width="700" height="440" style={{ maskType: "luminance" }}>
               <g fill="none" stroke="white" strokeWidth="13" strokeLinecap="round" strokeLinejoin="round">
-                {PEN_STROKES.map((stroke, index) => <path key={index} className="rainflower-pen" d={stroke.d} pathLength="1" style={{ "--pen-delay": stroke.delay, "--pen-duration": stroke.duration } as CSSProperties} />)}
+                {PEN_STROKES.map((stroke, index) => <path key={index} className="rainflower-pen" d={stroke.d} pathLength="1" style={{ "--pen-delay": stroke.delay, "--pen-duration": stroke.duration, strokeDasharray: 1, strokeDashoffset: 1, animation: started ? `rainflower-write ${stroke.duration} linear ${stroke.delay} both` : "none" } as CSSProperties} />)}
               </g>
             </mask>
           </defs>
@@ -79,7 +110,7 @@ export function SplashAnimation() {
         .splash-root .rainflower-background { position:absolute; inset:0; background:url('/images/splash-rainflower-v1.webp') center center / cover no-repeat; }
         .splash-root .rainflower-title { position:absolute; top:max(14%, calc(env(safe-area-inset-top, 0px) + 48px)); left:0; width:100%; color:#7b88a2; opacity:.97; }
         .splash-root .rainflower-hand { display:block; width:62%; max-width:292px; height:auto; margin:7px auto 0; overflow:visible; }
-        .splash-root .rainflower-pen { stroke-dasharray:1; stroke-dashoffset:1; animation:rainflower-write var(--pen-duration) linear var(--pen-delay) both; }
+        .splash-root .rainflower-pen { stroke-dasharray:1; stroke-dashoffset:1; }
         @keyframes rainflower-write { to { stroke-dashoffset:0; } }
         .splash-root .splash-enter-button { top:81%; bottom:auto; width:64px; height:64px; border:0; border-radius:0; background:transparent; color:#455e8c; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none; -webkit-appearance:none; appearance:none; -webkit-tap-highlight-color:transparent; touch-action:manipulation; transform:translateX(-50%); outline:none; transition:opacity .4s ease; }
         .splash-root .splash-enter-button svg { width:29px; height:29px; stroke-width:1.7; display:block; overflow:visible; pointer-events:none; transition:transform .18s ease; }
