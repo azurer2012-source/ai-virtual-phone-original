@@ -1,569 +1,93 @@
 "use client";
 
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useId, useState, type CSSProperties } from "react";
 
-const SCRIPT = [
-  { side: "right", text: "you ever zone out mid-toast?", start: 80, type: 0 },
-  { side: "left", text: "the bread became a small sunset.", start: 560, type: 310 },
-  { side: "right", text: "beautiful. also concerning.", start: 1540, type: 0 },
-  { side: "left", text: "let it float until it remembers.", start: 2140, type: 340 }
-] as const;
-
-const T = {
-  detach: 3480,
-  morph: 3630,
-  rise: 3840,
-  titleStart: 7520,
-  tagline: 8520
-};
-
-const KLEIN = "#174BFF";
-const KLEIN_DEEP = "#0B2ED8";
-const PAPER = "#F1F2F6";
-const INK = "#1A1A1A";
-const FONT_UI = "\"Inter\", -apple-system, BlinkMacSystemFont, \"Helvetica Neue\", sans-serif";
-const FONT_SERIF = "\"Instrument Serif\", Georgia, \"Times New Roman\", serif";
-const FONT_MONO = "\"JetBrains Mono\", ui-monospace, monospace";
-
-const clamp = (v: number, a: number, b: number) => v < a ? a : v > b ? b : v;
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-const rand = (a: number, b: number) => a + Math.random() * (b - a);
-const easeOutBack = (x: number) => {
-  const c1 = 1.70158;
-  const c3 = c1 + 1;
-  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-};
-
-function bounceOut(x: number) {
-  const n1 = 7.5625;
-  const d1 = 2.75;
-  if (x < 1 / d1) return n1 * x * x;
-  if (x < 2 / d1) return n1 * (x -= 1.5 / d1) * x + 0.75;
-  if (x < 2.5 / d1) return n1 * (x -= 2.25 / d1) * x + 0.9375;
-  return n1 * (x -= 2.625 / d1) * x + 0.984375;
-}
-
-function drawPillPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  r = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.arcTo(x + w, y, x + w, y + r, r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
-  ctx.lineTo(x + r, y + h);
-  ctx.arcTo(x, y + h, x, y + h - r, r);
-  ctx.lineTo(x, y + r);
-  ctx.arcTo(x, y, x + r, y, r);
-  ctx.closePath();
-}
-
-function drawBalloonPath(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number, organic = 0) {
-  const ow = w * (1 + organic * 0.025);
-  const oh = h * (1 - organic * 0.015);
-  const topY = cy - oh * 0.5;
-  const botY = cy + oh * 0.48;
-  ctx.beginPath();
-  ctx.moveTo(cx, topY);
-  ctx.bezierCurveTo(cx + ow * 0.39, topY + oh * 0.015, cx + ow * 0.52, cy - oh * 0.19, cx + ow * 0.49, cy + oh * 0.07);
-  ctx.bezierCurveTo(cx + ow * 0.47, cy + oh * 0.31, cx + ow * 0.27, botY - oh * 0.01, cx + ow * 0.075, botY);
-  ctx.bezierCurveTo(cx + ow * 0.035, botY + oh * 0.015, cx - ow * 0.035, botY + oh * 0.015, cx - ow * 0.075, botY);
-  ctx.bezierCurveTo(cx - ow * 0.28, botY - oh * 0.005, cx - ow * 0.47, cy + oh * 0.31, cx - ow * 0.49, cy + oh * 0.07);
-  ctx.bezierCurveTo(cx - ow * 0.52, cy - oh * 0.19, cx - ow * 0.39, topY + oh * 0.015, cx, topY);
-  ctx.closePath();
-}
+// Angellita by Bluestype Studio: personal-use title outlines, approved design.
+const PEN_STROKES = [
+  {
+    "d": "M89 137 C101 110 123 69 132 73 C145 81 103 125 90 135 C94 153 102 194 87 210 C62 227 70 184 89 137 C107 144 127 138 142 129",
+    "delay": "0s",
+    "duration": "0.46s"
+  },
+  {
+    "d": "M140 130 C150 96 170 53 180 57 C194 62 152 118 142 129 C134 172 157 156 187 137",
+    "delay": "0.42s",
+    "duration": "0.35s"
+  },
+  {
+    "d": "M190 132 C200 111 213 120 208 137 C203 165 179 157 186 139 C188 129 194 130 197 137 C210 148 228 138 239 131",
+    "delay": "0.74s",
+    "duration": "0.3s"
+  },
+  {
+    "d": "M238 135 C259 107 268 130 252 143 C225 174 225 152 238 135 C248 124 262 131 268 122 C259 141 258 158 269 157 C279 155 294 144 311 133",
+    "delay": "1.01s",
+    "duration": "0.36s"
+  },
+  {
+    "d": "M341 54 C325 85 305 130 310 150 C314 171 342 145 361 128",
+    "delay": "1.34s",
+    "duration": "0.3s"
+  },
+  {
+    "d": "M293 81 C315 58 348 94 377 74",
+    "delay": "1.64s",
+    "duration": "0.18s"
+  }
+];
+const LETTER_OUTLINES = [
+  "M80.634765625 214.0625Q69.62890625 214.0625 69.62890625 197.9296875Q69.62890625 171.884765625 94.990234375 118.837890625Q118.232421875 72.353515625 130.7421875 71.533203125Q136.2109375 72.353515625 136.2109375 77.001953125Q136.2109375 86.9140625 112.01171875 114.462890625Q101.62109375 126.15234375 94.6484375 133.193359375Q100.25390625 137.08984375 112.763671875 137.08984375Q124.248046875 137.08984375 140.859375 128.271484375L141.6796875 128.06640625Q144.208984375 128.06640625 144.208984375 130.048828125Q144.208984375 131.484375 142.978515625 132.099609375Q126.298828125 141.259765625 114.19921875 141.259765625Q100.322265625 141.19140625 93.96484375 137.705078125Q97.9296875 159.443359375 97.9296875 176.0546875Q97.9296875 214.0625 80.634765625 214.0625ZM81.044921875 209.619140625Q84.66796875 209.619140625 87.265625 206.6796875Q93.69140625 198.134765625 93.69140625 180.29296875Q93.69140625 160.60546875 90.068359375 140.5078125Q74.072265625 179.609375 74.072265625 198.544921875Q74.072265625 209.619140625 81.044921875 209.619140625ZM97.451171875 124.1015625Q131.8359375 87.255859375 131.8359375 77.34375Q131.8359375 76.11328125 130.400390625 76.11328125Q126.845703125 76.11328125 118.4375 87.32421875Q110.029296875 98.53515625 98.88671875 120.546875Z",
+  "M149.9375 156.640625Q144.400390625 156.640625 141.7001953125 152.2998046875Q139.0 147.958984375 139.0 141.259765625Q139.0 125.263671875 148.16015625 101.1328125Q155.1328125 82.744140625 163.7119140625 68.73046875Q172.291015625 54.716796875 178.6484375 54.716796875H178.990234375Q184.458984375 54.716796875 184.458984375 61.34765625Q184.458984375 73.92578125 159.37109375 110.224609375Q148.84375 125.46875 143.921875 131.416015625Q143.23828125 134.90234375 143.23828125 140.64453125Q143.23828125 152.265625 150.34765625 152.265625Q161.080078125 152.265625 190.884765625 127.9296875Q191.36328125 127.451171875 191.841796875 127.451171875Q193.140625 127.451171875 193.755859375 128.203125Q194.37109375 128.955078125 194.37109375 129.70703125Q194.37109375 130.732421875 193.6875 131.416015625Q164.9765625 155.615234375 149.9375 156.640625ZM146.041015625 121.298828125Q180.2890625 74.19921875 180.2890625 61.416015625Q180.2890625 60.390625 179.810546875 59.6728515625Q179.33203125 58.955078125 178.6484375 58.955078125Q175.50390625 58.955078125 169.146484375 68.59375Q153.62890625 92.24609375 146.041015625 121.298828125Z",
+  "M193.755859375 157.32421875Q188.150390625 157.32421875 185.89453125 155.205078125Q182.33984375 151.9921875 182.33984375 147.275390625Q182.33984375 137.705078125 190.953125 129.70703125V128.955078125Q193.892578125 120.13671875 202.095703125 120.13671875Q210.3671875 120.13671875 210.3671875 131.826171875Q210.3671875 135.380859375 209.13671875 139.482421875Q218.638671875 138.798828125 238.94140625 128.61328125L239.8984375 128.4765625Q241.12890625 128.544921875 241.67578125 129.365234375Q242.22265625 130.185546875 242.22265625 130.6640625Q242.154296875 131.89453125 241.060546875 132.8515625Q218.638671875 143.65234375 207.76953125 144.0625Q207.427734375 145.4296875 206.67578125 146.455078125Q201.822265625 156.640625 193.755859375 157.32421875ZM193.755859375 152.8125Q199.01953125 152.40234375 202.84765625 144.74609375L203.189453125 144.0625Q193.55078125 142.96875 190.953125 135.99609375Q186.578125 141.46484375 186.578125 146.865234375Q186.578125 152.8125 192.798828125 152.8125ZM204.625 139.82421875Q205.9921875 135.244140625 205.9921875 131.7578125Q205.9921875 124.375 201.75390625 124.375Q196.83203125 124.51171875 195.123046875 130.390625V130.732421875L194.78125 131.416015625Q194.78125 135.244140625 196.7294921875 137.1923828125Q198.677734375 139.140625 204.625 139.82421875Z",
+  "M268.416015625 156.640625Q259.87109375 156.640625 259.87109375 146.455078125Q259.87109375 140.439453125 263.15234375 131.07421875Q240.73046875 155.615234375 233.7578125 155.615234375Q229.109375 155.615234375 229.109375 149.873046875Q229.109375 144.19921875 234.236328125 135.791015625Q243.806640625 120.13671875 253.650390625 120.13671875Q256.453125 120.13671875 258.9140625 121.9140625Q261.375 123.69140625 262.46875 125.46875Q266.501953125 120.068359375 268.34765625 120.068359375Q270.53515625 120.068359375 270.53515625 122.119140625Q270.53515625 123.896484375 268.7578125 128.4765625Q264.177734375 140.5078125 264.177734375 146.591796875Q264.177734375 150.830078125 265.408203125 151.6162109375Q266.638671875 152.40234375 269.099609375 152.40234375Q278.806640625 152.40234375 309.021484375 128.271484375L310.388671875 127.9296875Q311.482421875 127.9296875 311.9951171875 128.818359375Q312.5078125 129.70703125 312.37109375 130.390625L311.482421875 131.7578125Q280.65234375 156.640625 268.416015625 156.640625ZM234.099609375 151.4453125Q237.791015625 151.4453125 259.32421875 128.955078125Q257.205078125 124.716796875 252.966796875 124.6484375Q250.505859375 124.6484375 247.361328125 127.24609375Q241.755859375 131.7578125 237.7568359375 138.525390625Q233.7578125 145.29296875 233.7578125 151.376953125Z",
+  "M317.498046875 158.41796875Q306.697265625 158.41796875 306.697265625 143.65234375Q306.697265625 129.296875 316.677734375 104.140625Q322.009765625 90.7421875 327.341796875 79.052734375Q319.138671875 77.48046875 313.123046875 77.48046875Q302.185546875 77.48046875 294.4609375 85.205078125Q293.3671875 85.95703125 292.751953125 85.95703125Q290.6328125 85.95703125 290.6328125 83.76953125Q290.6328125 82.744140625 290.974609375 81.9921875Q300.408203125 73.310546875 312.029296875 73.310546875Q320.369140625 73.37890625 329.255859375 74.951171875Q334.109375 64.697265625 338.962890625 55.810546875Q339.578125 54.51171875 341.013671875 54.51171875Q341.970703125 54.51171875 342.4833984375 55.5029296875Q342.99609375 56.494140625 342.99609375 56.904296875L342.791015625 57.861328125Q337.732421875 67.2265625 333.5625 75.83984375L338.826171875 77.0703125Q352.908203125 80.693359375 361.453125 80.693359375Q370.06640625 80.693359375 375.740234375 74.74609375Q376.35546875 73.994140625 377.44921875 73.994140625Q379.568359375 73.994140625 379.568359375 76.044921875L379.2265625 77.48046875Q371.43359375 85.205078125 361.248046875 85.205078125Q351.677734375 85.205078125 337.1171875 81.376953125Q334.24609375 80.625 331.580078125 80.009765625Q323.171875 97.646484375 318.455078125 111.66015625Q311.00390625 133.9453125 311.00390625 143.173828125Q311.00390625 153.701171875 316.951171875 153.701171875Q323.58203125 153.701171875 333.69921875 147.6171875Q343.81640625 141.533203125 359.94921875 128.33984375Q360.6328125 127.587890625 361.7265625 127.587890625Q363.50390625 127.587890625 363.50390625 129.98046875Q363.50390625 130.732421875 362.751953125 131.416015625Q330.896484375 158.41796875 317.498046875 158.41796875Z"
+];
 
 export function SplashAnimation() {
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const maskId = "rainflower-" + useId().replace(/:/g, "");
+  const [written, setWritten] = useState(false);
 
-  useLayoutEffect(() => {
-    const stageEl = stageRef.current;
-    const canvasEl = canvasRef.current;
-    const context = canvasEl?.getContext("2d");
-    if (!stageEl || !canvasEl || !context) return;
-    const stage: HTMLDivElement = stageEl;
-    const canvas: HTMLCanvasElement = canvasEl;
-    const ctx: CanvasRenderingContext2D = context;
-    const supportsCanvasFilter = typeof (ctx as CanvasRenderingContext2D & { filter?: string }).filter === "string";
-    const useSoftEdgeFallback =
-      !supportsCanvasFilter ||
-      window.matchMedia("(hover: none) and (pointer: coarse)").matches;
-
-    let W = 0;
-    let H = 0;
-    let raf = 0;
-    let resizeTimer = 0;
-    let startTime = 0;
-    let pausedElapsed = 0;
-    let isAnimating = false;
-    let titleFontSize = 80;
-    const charsSpawnedFor = new Set<Bubble>();
-
-    function resize() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const r = stage.getBoundingClientRect();
-      W = Math.max(1, r.width);
-      H = Math.max(1, r.height);
-      canvas.width = Math.round(W * dpr);
-      canvas.height = Math.round(H * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setWritten(true);
+      return;
     }
-
-    class Speck {
-      x = 0;
-      y = 0;
-      r = 1;
-      vy = 0;
-      vx = 0;
-      alpha = 0.2;
-      tone = true;
-      swayP = 0;
-      constructor(initial: boolean) {
-        this.reset(initial);
-      }
-      reset(initial: boolean) {
-        this.x = Math.random() * W;
-        this.y = initial ? Math.random() * H : H + 8;
-        this.r = rand(0.2, 1.5);
-        this.vy = -rand(0.05, 0.32);
-        this.vx = rand(-0.1, 0.1);
-        this.alpha = rand(0.06, 0.32);
-        this.tone = Math.random() < 0.7;
-        this.swayP = Math.random() * Math.PI * 2;
-      }
-      update() {
-        this.swayP += 0.01;
-        this.x += this.vx + Math.sin(this.swayP) * 0.05;
-        this.y += this.vy;
-        if (this.y < -10) this.reset(false);
-      }
-      draw() {
-        ctx.fillStyle = this.tone ? `rgba(23,75,255,${this.alpha})` : `rgba(40,40,40,${this.alpha * 0.65})`;
-        ctx.beginPath();
-        ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    class Bubble {
-      side: "left" | "right";
-      text: string;
-      idx: number;
-      fontSize: number;
-      padX: number;
-      textW: number;
-      w: number;
-      h: number;
-      textColor: string;
-      detachColor: string;
-      chatBaseY: number;
-      yStep: number;
-      ay: number;
-      ax: number;
-      balloonCenterX: number;
-      balloonScale: number;
-      scale = 0;
-      morph = 0;
-      driftX = 0;
-      driftY = 0;
-      swayPhase: number;
-      charsOut = false;
-      textReveal = 0;
-      showTyping = false;
-      showText = false;
-      config: typeof SCRIPT[number];
-      constructor(config: typeof SCRIPT[number], idx: number) {
-        this.side = config.side;
-        this.text = config.text;
-        this.idx = idx;
-        this.config = config;
-        this.fontSize = Math.max(13, Math.min(16, W * 0.042));
-        this.padX = this.fontSize * 0.86;
-        const padY = this.fontSize * 0.52;
-        this.textColor = this.side === "left" ? INK : "#FFFFFF";
-        this.detachColor = this.side === "left" ? INK : KLEIN_DEEP;
-        ctx.font = `300 ${this.fontSize}px ${FONT_UI}`;
-        this.textW = ctx.measureText(this.text).width;
-        this.w = this.textW + this.padX * 2;
-        this.h = this.fontSize * 1.7 + padY * 0.4;
-        const margin = W * 0.07;
-        this.chatBaseY = H * 0.61;
-        this.yStep = H * 0.072;
-        this.ay = this.chatBaseY;
-        this.ax = this.side === "left" ? margin : W - margin - this.w;
-        const sideIndex = Math.floor(idx / 2);
-        const leftFloatSlots = [0.42, 0.25, 0.44, 0.27];
-        const rightFloatSlots = [0.58, 0.75, 0.56, 0.73];
-        const balloonScales = [0.78, 0.67, 0.86, 0.72, 0.64, 0.82, 0.7, 0.76];
-        this.balloonCenterX = W * (this.side === "left" ? leftFloatSlots[sideIndex % leftFloatSlots.length] : rightFloatSlots[sideIndex % rightFloatSlots.length]);
-        this.balloonScale = balloonScales[idx % balloonScales.length];
-        this.swayPhase = idx * 0.7;
-      }
-      update(t: number, visibleCount: number) {
-        const at = this.config.start;
-        if (t < at) {
-          this.ay = this.chatBaseY;
-        } else {
-          const targetRow = this.idx - Math.max(0, visibleCount - 1);
-          this.ay = lerp(this.ay, this.chatBaseY + targetRow * this.yStep, 0.16);
-        }
-        this.scale = t < at ? 0 : easeOutBack(clamp((t - at) / 440, 0, 1));
-        if (this.scale > 0) {
-          if (this.config.type > 0 && t < at + this.config.type) {
-            this.showTyping = true;
-            this.showText = false;
-            this.textReveal = 0;
-          } else {
-            this.showTyping = false;
-            this.showText = true;
-            const revealDur = Math.max(this.config.type > 0 ? 360 : 220, this.text.length * (this.config.type > 0 ? 32 : 26));
-            this.textReveal = clamp((t - at - this.config.type) / revealDur, 0, 1);
-          }
-        }
-        this.morph = t > T.morph ? clamp((t - T.morph) / 720, 0, 1) : 0;
-        if (t > T.rise) {
-          const dt = (t - T.rise) / 1000;
-          this.driftY = -dt * (70 + this.idx * 4) - Math.pow(dt, 1.4) * 16;
-          this.swayPhase += 0.026;
-          this.driftX = Math.sin(this.swayPhase + this.idx) * (9 + this.idx * 1.5);
-        }
-      }
-      draw(t: number) {
-        if (this.scale <= 0.001) return;
-        const baseCx = this.ax + this.w / 2;
-        const cx = lerp(baseCx, this.balloonCenterX + this.driftX, this.morph);
-        const cy = this.ay + this.h / 2 + this.driftY;
-        const m = this.morph;
-        const squish = m > 0 ? 1 - 0.12 * Math.sin(m * Math.PI) : 1;
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.scale(this.scale * squish, this.scale * squish);
-        const target = Math.max(this.w, this.h);
-        const sw = lerp(this.w, target * 0.46 * this.balloonScale, m);
-        const sh = lerp(this.h, target * 0.62 * this.balloonScale, m);
-        const radius = lerp(this.h / 2, Math.min(sw, sh) * 0.46, m);
-        const softEdge = Math.pow(1 - clamp(m / 0.72, 0, 1), 1.8);
-        if (softEdge > 0.01) {
-          ctx.shadowColor = this.side === "left" ? `rgba(255,255,255,${0.68 * softEdge})` : `rgba(26,60,240,${0.24 * softEdge})`;
-          ctx.shadowBlur = this.side === "left" ? 10 * softEdge : 14 * softEdge;
-        }
-        const drawBubbleShape = () => {
-          if (m < 0.985) drawPillPath(ctx, -sw / 2, -sh / 2, sw, sh, radius);
-          else drawBalloonPath(ctx, 0, 0, sw, sh, Math.sin(this.swayPhase + this.idx));
-        };
-        const drawExpandedBubbleShape = (expand: number) => {
-          if (m < 0.985) {
-            drawPillPath(ctx, -sw / 2 - expand, -sh / 2 - expand, sw + expand * 2, sh + expand * 2, radius + expand);
-          } else {
-            drawBalloonPath(ctx, 0, 0, sw + expand * 2, sh + expand * 2, Math.sin(this.swayPhase + this.idx));
-          }
-        };
-        const fillColor = this.side === "right" ? KLEIN : "#FFFFFF";
-        ctx.fillStyle = fillColor;
-        const edgeBlur = 2.4 * softEdge;
-        if (edgeBlur > 0.06 && useSoftEdgeFallback) {
-          ctx.shadowColor = "transparent";
-          const blurSize = Math.max(1.2, edgeBlur * 1.35);
-          const passes = [
-            { expand: blurSize * 2.2, alpha: 0.07 },
-            { expand: blurSize * 1.55, alpha: 0.12 },
-            { expand: blurSize * 0.95, alpha: 0.20 },
-            { expand: blurSize * 0.42, alpha: 0.34 },
-            { expand: 0, alpha: 0.58 }
-          ];
-          ctx.save();
-          for (const pass of passes) {
-            ctx.globalAlpha = pass.alpha;
-            drawExpandedBubbleShape(pass.expand);
-            ctx.fill();
-          }
-          ctx.restore();
-        } else {
-          drawBubbleShape();
-          ctx.filter = edgeBlur > 0.06 ? `blur(${edgeBlur}px)` : "none";
-          ctx.fill();
-          ctx.filter = "none";
-        }
-        ctx.shadowColor = "transparent";
-        if (m > 0.3) {
-          ctx.globalAlpha = ((m - 0.3) / 0.7) * (this.side === "left" ? 0.55 : 0.5);
-          ctx.fillStyle = "#FFFFFF";
-          ctx.beginPath();
-          ctx.ellipse(-sw * 0.23, -sh * 0.31, sw * 0.085, sh * 0.13, 0.48, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.globalAlpha = 1;
-        }
-        if (m > 0.55) {
-          ctx.globalAlpha = (m - 0.55) / 0.45;
-          ctx.fillStyle = this.side === "right" ? KLEIN_DEEP : "#E8E5DD";
-          ctx.beginPath();
-          const ny = sh / 2;
-          ctx.moveTo(-3.5, ny - 1);
-          ctx.lineTo(3.5, ny - 1);
-          ctx.lineTo(2.2, ny + 4.5);
-          ctx.lineTo(-2.2, ny + 4.5);
-          ctx.closePath();
-          ctx.fill();
-          ctx.globalAlpha = 1;
-        }
-        if (m > 0.25) {
-          const sa = (m - 0.25) / 0.75;
-          const len = (108 + this.idx * 6) * sa;
-          const sw1 = Math.sin(this.swayPhase * 1.4) * 9;
-          const sw2 = Math.sin(this.swayPhase * 1.4 + 1) * 7;
-          ctx.strokeStyle = this.side === "left" ? "rgba(120,120,120,0.7)" : "rgba(0,20,168,0.85)";
-          ctx.lineWidth = 0.9;
-          ctx.beginPath();
-          ctx.moveTo(0, sh / 2 + 4);
-          ctx.bezierCurveTo(sw2 * 0.5, sh / 2 + 4 + len * 0.35, sw1 * 0.7, sh / 2 + 4 + len * 0.7, sw1, sh / 2 + 4 + len);
-          ctx.stroke();
-        }
-        if (!this.charsOut) {
-          if (this.showTyping) drawTypingDots(t, this.side === "left" ? "rgba(120,120,120,0.85)" : "rgba(255,255,255,0.85)");
-          else if (this.showText) {
-            ctx.fillStyle = this.textColor;
-            ctx.font = `300 ${this.fontSize}px ${FONT_UI}`;
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.fillText(this.textReveal < 1 ? this.text.slice(0, Math.ceil(this.text.length * this.textReveal)) : this.text, 0, 0);
-          }
-        }
-        ctx.restore();
-      }
-    }
-
-    function drawTypingDots(t: number, color: string) {
-      for (let i = 0; i < 3; i++) {
-        const phase = ((t * 0.0048) + i * 0.22) % 1.1;
-        const wave = Math.sin(phase * Math.PI / 1.1);
-        ctx.fillStyle = color;
-        ctx.globalAlpha = 0.3 + Math.max(0, wave) * 0.7;
-        ctx.beginPath();
-        ctx.arc((i - 1) * 8, -wave * 1.6, 2.6, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-    }
-
-    class FloatChar {
-      vx = rand(-0.95, 0.95);
-      vy = -rand(0.7, 1.9);
-      rot = rand(-0.18, 0.18);
-      rotV = rand(-0.022, 0.022);
-      alpha = 1;
-      swayPhase = Math.random() * Math.PI * 2;
-      swayAmp = rand(0.18, 0.55);
-      constructor(public ch: string, public x: number, public y: number, public color: string, public size: number) {}
-      update() {
-        this.swayPhase += 0.04;
-        this.x += this.vx + Math.sin(this.swayPhase) * this.swayAmp;
-        this.y += this.vy;
-        this.vy *= 0.991;
-        this.vx *= 0.991;
-        if (this.vy > -0.55) this.vy -= 0.009;
-        this.rot += this.rotV;
-        if (this.y < H * 0.13) this.alpha = clamp(this.y / (H * 0.13), 0, 1);
-      }
-      draw() {
-        if (this.alpha <= 0) return;
-        ctx.save();
-        ctx.globalAlpha = this.alpha;
-        ctx.translate(this.x, this.y);
-        ctx.rotate(this.rot);
-        ctx.fillStyle = this.color;
-        ctx.font = `300 ${this.size}px ${FONT_UI}`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(this.ch, 0, 0);
-        ctx.restore();
-      }
-    }
-
-    class TitleLetter {
-      scale = 0;
-      opacity = 0;
-      x: number;
-      y: number;
-      rot = 0;
-      startTime: number;
-      bobPhase: number;
-      constructor(public ch: string, public tx: number, public ty: number, public idx: number, public fontSize: number) {
-        this.x = tx;
-        this.y = ty + 100;
-        this.startTime = T.titleStart + idx * 110;
-        this.bobPhase = idx * 0.7 + Math.random() * 0.3;
-      }
-      update(t: number) {
-        const dt = t - this.startTime;
-        if (dt < 0) {
-          this.opacity = 0;
-          return;
-        }
-        if (dt < 760) {
-          const p = dt / 760;
-          const e = bounceOut(p);
-          this.x = this.tx;
-          this.y = this.ty + (1 - e) * 110;
-          this.scale = e;
-          this.opacity = clamp(p * 1.6, 0, 1);
-          this.rot = (1 - e) * 0.2 * (this.idx % 2 ? 1 : -1);
-        } else {
-          const bt = (dt - 760) / 1000;
-          this.x = this.tx + Math.sin(bt * 1.25 + this.bobPhase) * 1.8;
-          this.y = this.ty + Math.sin(bt * 1.65 + this.bobPhase) * 4;
-          this.scale = 1 + Math.sin(bt * 2 + this.bobPhase) * 0.028;
-          this.rot = Math.sin(bt * 1.4 + this.bobPhase) * 0.03;
-          this.opacity = 1;
-        }
-      }
-      draw() {
-        if (this.opacity <= 0) return;
-        ctx.save();
-        ctx.globalAlpha = this.opacity;
-        ctx.translate(this.x, this.y);
-        ctx.rotate(this.rot);
-        ctx.scale(this.scale, this.scale);
-        ctx.font = `italic 400 ${this.fontSize}px ${FONT_SERIF}`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillStyle = "rgba(23,75,255,0.09)";
-        for (const [dx, dy] of [[-1.6, 0], [1.6, 0], [0, -1.6], [0, 1.6], [-1.1, -1.1], [1.1, 1.1], [-1.1, 1.1], [1.1, -1.1]]) {
-          ctx.fillText(this.ch, dx, dy);
-        }
-        ctx.fillStyle = "rgba(23,75,255,0.42)";
-        ctx.fillText(this.ch, 0, 0);
-        ctx.restore();
-      }
-    }
-
-    let bubbles: Bubble[] = [];
-    let specks: Speck[] = [];
-    let chars: FloatChar[] = [];
-    let titles: TitleLetter[] = [];
-
-    function init(elapsed = 0) {
-      resize();
-      bubbles = SCRIPT.map((item, index) => new Bubble(item, index));
-      specks = Array.from({ length: Math.max(8, Math.floor(W * H / 12000)) }, () => new Speck(true));
-      chars = [];
-      charsSpawnedFor.clear();
-      titles = [];
-      titleFontSize = Math.max(54, Math.min(96, W * 0.22));
-      ctx.font = `italic 400 ${titleFontSize}px ${FONT_SERIF}`;
-      const word = "float";
-      const widths = [...word].map((c) => ctx.measureText(c).width);
-      const spacing = titleFontSize * 0.04;
-      let total = widths.reduce((sum, width) => sum + width, 0) + spacing * (word.length - 1);
-      let xc = W / 2 - total / 2;
-      const titleY = H * 0.5;
-      for (let i = 0; i < word.length; i++) {
-        titles.push(new TitleLetter(word[i], xc + widths[i] / 2, titleY, i, titleFontSize));
-        xc += widths[i] + spacing;
-      }
-      startTime = performance.now() - elapsed;
-    }
-
-    function getElapsed() {
-      return startTime > 0 ? Math.max(0, performance.now() - startTime) : 0;
-    }
-
-    function spawnCharsFromBubble(b: Bubble) {
-      if (charsSpawnedFor.has(b)) return;
-      charsSpawnedFor.add(b);
-      const cy = b.ay + b.h / 2 + b.driftY;
-      ctx.font = `300 ${b.fontSize}px ${FONT_UI}`;
-      let cursor = b.ax + b.w / 2 - b.textW / 2 + b.driftX;
-      for (const ch of b.text) {
-        const cw = ctx.measureText(ch).width;
-        if (ch !== " ") chars.push(new FloatChar(ch, cursor + cw / 2, cy, b.detachColor, b.fontSize));
-        cursor += cw;
-      }
-      b.charsOut = true;
-    }
-
-    function frame(now: number) {
-      if (!isAnimating || document.visibilityState === "hidden") return;
-      const t = now - startTime;
-      ctx.fillStyle = PAPER;
-      ctx.fillRect(0, 0, W, H);
-      const grad = ctx.createRadialGradient(W / 2, H * 0.45, 0, W / 2, H * 0.45, Math.max(W, H) * 0.75);
-      grad.addColorStop(0, "rgba(23,75,255,0)");
-      grad.addColorStop(1, "rgba(23,75,255,0.08)");
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, W, H);
-      specks.forEach((s) => { s.update(); s.draw(); });
-      const visibleCount = SCRIPT.reduce((count, item) => count + (t >= item.start ? 1 : 0), 0);
-      bubbles.forEach((b) => b.update(t, visibleCount));
-      if (t > T.detach) bubbles.forEach((b, i) => { if (t > T.detach + i * 90) spawnCharsFromBubble(b); });
-      bubbles.forEach((b) => b.draw(t));
-      chars.forEach((c) => { c.update(); c.draw(); });
-      titles.forEach((tl) => { tl.update(t); tl.draw(); });
-      if (t > T.tagline) {
-        const op = clamp((t - T.tagline) / 900, 0, 0.7);
-        const txt = "WEIGHTLESS  ·  AI";
-        const ls = 2.2;
-        ctx.fillStyle = `rgba(23,75,255,${op})`;
-        ctx.font = `300 10px ${FONT_MONO}`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        const ws = [...txt].map((c) => ctx.measureText(c).width);
-        let totalW = ws.reduce((sum, width) => sum + width + ls, 0) - ls;
-        let xx = W / 2 - totalW / 2;
-        for (let i = 0; i < txt.length; i++) {
-          ctx.fillText(txt[i], xx + ws[i] / 2, H * 0.5 + titleFontSize * 0.55);
-          xx += ws[i] + ls;
-        }
-      }
-      raf = requestAnimationFrame(frame);
-    }
-
-    function stopAnimation() {
-      isAnimating = false;
-      cancelAnimationFrame(raf);
-    }
-
-    function startAnimation(elapsed = 0) {
-      stopAnimation();
-      init(elapsed);
-      isAnimating = true;
-      frame(performance.now());
-    }
-
-    const onResize = () => {
-      window.clearTimeout(resizeTimer);
-      const elapsed = isAnimating ? getElapsed() : pausedElapsed;
-      resizeTimer = window.setTimeout(() => startAnimation(elapsed), 120);
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        pausedElapsed = getElapsed();
-        stopAnimation();
-        return;
-      }
-      startAnimation(pausedElapsed);
-    };
-    const onPageShow = () => startAnimation(isAnimating ? getElapsed() : pausedElapsed);
-
-    startAnimation(0);
-    window.addEventListener("resize", onResize);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    window.addEventListener("pageshow", onPageShow);
-    return () => {
-      stopAnimation();
-      window.clearTimeout(resizeTimer);
-      window.removeEventListener("resize", onResize);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.removeEventListener("pageshow", onPageShow);
-    };
+    // Release the mask after writing to avoid Safari glyph/mask clipping.
+    const timer = window.setTimeout(() => setWritten(true), 1900);
+    return () => window.clearTimeout(timer);
   }, []);
 
   return (
-    <div ref={stageRef} className="splash-animation-stage" aria-hidden>
-      <canvas ref={canvasRef} className="splash-animation-canvas" />
-      <div className="splash-animation-grain" />
-      <div className="splash-animation-corner">float / 0.1</div>
-      <div className="splash-animation-corner splash-animation-corner-right">no.001</div>
+    <div className="rainflower-stage" aria-hidden="true">
+      <div className="rainflower-background" />
+      <div className="rainflower-title">
+        <svg viewBox="-26.5 0 500 240" className="rainflower-hand" focusable="false">
+          <defs>
+            <mask id={maskId} maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse" x="-100" y="-100" width="700" height="440" style={{ maskType: "luminance" }}>
+              <g fill="none" stroke="white" strokeWidth="13" strokeLinecap="round" strokeLinejoin="round">
+                {PEN_STROKES.map((stroke, index) => <path key={index} className="rainflower-pen" d={stroke.d} pathLength="1" style={{ "--pen-delay": stroke.delay, "--pen-duration": stroke.duration } as CSSProperties} />)}
+              </g>
+            </mask>
+          </defs>
+          <g fill="currentColor" mask={written ? undefined : `url(#${maskId})`}>
+            {LETTER_OUTLINES.map((d, index) => <path key={index} d={d} />)}
+          </g>
+        </svg>
+      </div>
+      <style jsx global>{`
+        .splash-root .rainflower-stage { position:absolute; inset:0; overflow:hidden; background:#a4b4c8; pointer-events:none; }
+        .splash-root .rainflower-background { position:absolute; inset:0; background:url('/images/splash-rainflower-v1.webp') center center / cover no-repeat; }
+        .splash-root .rainflower-title { position:absolute; top:max(14%, calc(env(safe-area-inset-top, 0px) + 48px)); left:0; width:100%; color:#7b88a2; opacity:.97; }
+        .splash-root .rainflower-hand { display:block; width:62%; max-width:292px; height:auto; margin:7px auto 0; overflow:visible; }
+        .splash-root .rainflower-pen { stroke-dasharray:1; stroke-dashoffset:1; animation:rainflower-write var(--pen-duration) linear var(--pen-delay) both; }
+        @keyframes rainflower-write { to { stroke-dashoffset:0; } }
+        .splash-root .splash-enter-button { top:81%; bottom:auto; width:64px; height:64px; border:0; border-radius:0; background:transparent; color:#455e8c; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none; -webkit-appearance:none; appearance:none; -webkit-tap-highlight-color:transparent; touch-action:manipulation; transform:translateX(-50%); outline:none; transition:opacity .4s ease; }
+        .splash-root .splash-enter-button svg { width:29px; height:29px; stroke-width:1.7; display:block; overflow:visible; pointer-events:none; transition:transform .18s ease; }
+        .splash-root .splash-enter-button:active { transform:translateX(-50%); }
+        .splash-root .splash-enter-button:active svg { transform:translateX(4px); }
+        .splash-root .splash-enter-button:focus-visible { outline:1px solid #6586a2; outline-offset:-5px; border-radius:50%; }
+        @media (prefers-reduced-motion: reduce) { .splash-root .rainflower-pen { animation:none; stroke-dashoffset:0; } .splash-root .splash-enter-button, .splash-root .splash-enter-button svg { transition:none; } }
+      `}</style>
     </div>
   );
 }
