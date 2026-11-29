@@ -20,6 +20,7 @@ import { pinyin } from "pinyin-pro";
 import { getDwellingImageAvailability, generateDwellingRoomImage, cancelDwellingRoomImage } from "@/lib/dwelling-image";
 import { deleteMediaRef, loadMediaObjectUrl } from "@/lib/media-cache-storage";
 import { RoomView, type DwellingRoomImageStatus } from "./room-view";
+import { normalizeDwellingHtml } from "@/lib/dwelling-exploration";
 import { StoryHtmlRenderer } from "@/components/ui/story-html-renderer";
 
 type DwellingAppProps = {
@@ -578,7 +579,7 @@ export function DwellingApp({ onClose, visible, onIdle }: DwellingAppProps) {
                         <div className="dwelling-detail-preview">{itemDetail.itemPreview}</div>
                         <div className="dwelling-detail-html">
                             <StoryHtmlRenderer
-                                content={itemDetail.html}
+                                content={normalizeDwellingHtml(itemDetail.html) ?? itemDetail.html}
                                 messageId={`dw-detail-${itemDetail.roomId}-${itemDetail.furnitureId}-${itemDetail.itemId}`}
                                 htmlPageMode="contained"
                             />

@@ -1,3 +1,5 @@
+import { dwellingLayoutInstruction, extractDwellingJSON, validateDwellingLayout } from "./dwelling-layout-output";
+import { dwellingExploreInstruction, normalizeDwellingHtml } from "./dwelling-exploration";
 import type { DwellingFurniture, DwellingLayout, DwellingMarker, DwellingPosition } from "./dwelling-storage";
 import { loadDwellingLayout } from "./dwelling-storage";
 import type { ApiConfig, PresetConfig, RegexConfig, WorldBookConfig } from "./settings-types";
@@ -159,43 +161,6 @@ function sanitizeLayoutExtras(rooms: DwellingLayout["rooms"]): void {
     }
 }
 
-// ── Strip markdown fences + parse JSON ────────
-
-function extractJSON(text: string): unknown | null {
-    let s = text.trim();
-
-    // Strip thinking / reasoning tags
-    s = s.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
-    s = s.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "").trim();
-    s = s.replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, "").trim();
-
-    // Try markdown fence first
-    const fenceMatch = s.match(/```(?:json)?\s*([\s\S]*?)```/);
-    if (fenceMatch) {
-        try { return JSON.parse(fenceMatch[1].trim()); } catch { /* fall through */ }
-    }
-
-    // Try parsing as-is
-    try { return JSON.parse(s); } catch { /* fall through */ }
-
-    // Try to find the outermost { ... } or [ ... ]
-    const braceStart = s.indexOf("{");
-    const bracketStart = s.indexOf("[");
-    const start = braceStart >= 0 && (bracketStart < 0 || braceStart < bracketStart) ? braceStart : bracketStart;
-    if (start >= 0) {
-        const openChar = s[start];
-        const closeChar = openChar === "{" ? "}" : "]";
-        // Find matching close from the end
-        const end = s.lastIndexOf(closeChar);
-        if (end > start) {
-            try { return JSON.parse(s.slice(start, end + 1)); } catch { /* fall through */ }
-        }
-    }
-
-    console.warn("[Dwelling] Failed to extract JSON from LLM output:", s.slice(0, 500));
-    return null;
-}
-
 // ── Format existing layout as compact context text ──
 
 export function formatDwellingContext(layout: DwellingLayout, updatedAt: string): string {
@@ -271,6 +236,7 @@ export async function generateDwellingLayout(
     try {
         const llmMessages = await buildDwellingMessages(characterId, preset, worldBooks, regexes, appTags, dwellingContext);
         if (mode === "items" && oldCached) llmMessages.push(itemsRefreshInstruction(oldCached.layout));
+        else llmMessages.push(dwellingLayoutInstruction());
 
         const rawOutput = await sendLLMRequest(apiConfig, preset, llmMessages, regexes, {
             characterName: loadCharacters().find(c => c.id === characterId)?.name,
@@ -278,14 +244,14 @@ export async function generateDwellingLayout(
             appId: "dwelling",
             appTags,
             signal,
-            skipOutputRegex: mode === "items",
+            skipOutputRegex: true,
         });
 
         if (!rawOutput) return { layout: null, error: "LLM 返回为空" };
 
-        const parsed = extractJSON(rawOutput);
+        const parsed = extractDwellingJSON(rawOutput);
         if (!parsed || typeof parsed !== "object") {
-            return { layout: null, error: "无法解析 LLM 返回的 JSON" };
+            return { layout: null, error: "房间回复未包含完整、有效的 rooms JSON，可能格式错误或输出被截断；原布局已保留" };
         }
 
         const obj = parsed as Record<string, unknown>;
@@ -298,7 +264,8 @@ export async function generateDwellingLayout(
             return { layout: null, error: "LLM 返回格式不正确（缺少 rooms）" };
         }
 
-        const layout = obj as DwellingLayout;
+        const layout = validateDwellingLayout(obj);
+        if (!layout) return { layout: null, error: "房间、家具或物品字段格式不正确；原布局已保留" };
         // Ensure every room has furniture array, every furniture has items array
         for (const room of layout.rooms) {
             if (!Array.isArray(room.furniture)) room.furniture = [];
@@ -337,6 +304,7 @@ export async function generateItemHtml(
             undefined,
             { dwellingRoom: roomName, dwellingFurniture: furnitureLabel, dwellingItem: itemName, dwellingItemPreview: itemPreview },
         );
+        llmMessages.push(dwellingExploreInstruction(roomName, furnitureLabel, itemName, itemPreview));
         const rawOutput = await sendLLMRequestPreferStream(apiConfig, preset, llmMessages, regexes, {
             characterName: loadCharacters().find(c => c.id === characterId)?.name,
         }, {
@@ -344,7 +312,8 @@ export async function generateItemHtml(
             appTags,
         });
 
-        return { html: rawOutput || null };
+        const html = normalizeDwellingHtml(rawOutput);
+        return html ? { html } : { html: null, error: "物品探索未返回完整 HTML 页面，请重试；本次结果未保存" };
     } catch (e) {
         const msg = e instanceof Error ? e.message : "生成失败";
         return { html: null, error: msg };
@@ -381,6 +350,11 @@ export async function previewDwellingPromptPayload(
         )
         : await buildDwellingMessages(characterId, preset, worldBooks, regexes, appTags, dwellingContext);
     if (mode === "items" && cached) llmMessages.push(itemsRefreshInstruction(cached.layout));
+    else if (mode === "full") llmMessages.push(dwellingLayoutInstruction());
+    if (mode === "explore") llmMessages.push(dwellingExploreInstruction(
+        cached?.layout.rooms[0]?.name ?? "房间", cached?.layout.rooms[0]?.furniture[0]?.label ?? "家具",
+        cached?.layout.rooms[0]?.furniture[0]?.items[0]?.name ?? "物品", cached?.layout.rooms[0]?.furniture[0]?.items[0]?.preview ?? "物品外观与细节",
+    ));
 
     return {
         messages: previewMessagesForApi(apiConfig, preset, llmMessages),
