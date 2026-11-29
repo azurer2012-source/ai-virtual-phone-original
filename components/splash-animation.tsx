@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useId, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 
 // Angellita by Bluestype Studio: personal-use title outlines, approved design.
+import { startRainGlass } from "./rainflower-webgl";
+
 const PEN_STROKES = [
   {
     "d": "M89 137 C101 110 123 69 132 73 C145 81 103 125 90 135 C94 153 102 194 87 210 C62 227 70 184 89 137 C107 144 127 138 142 129",
@@ -47,10 +49,12 @@ export function SplashAnimation({ ready = true }: { ready?: boolean }) {
   const maskId = "rainflower-" + useId().replace(/:/g, "");
   const [written, setWritten] = useState(false);
   const [started, setStarted] = useState(false);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
+    let stopRain = () => {};
     let frameOne = 0, frameTwo = 0, settle = 0;
     const begin = () => {
       if (cancelled || document.visibilityState === "hidden") return;
@@ -67,14 +71,19 @@ export function SplashAnimation({ ready = true }: { ready?: boolean }) {
     let decoded = false;
     const onVisible = () => { if (decoded) begin(); };
     const image = new Image();
-    image.src = "/images/splash-rainflower-v1.webp";
-    void image.decode().catch(() => undefined).then(() => {
+    image.src = "/images/splash-lightrain-v2.webp";
+    const softImage = new Image();
+    softImage.src = "/images/splash-lightrain-soft-v2.webp";
+    void Promise.all([image.decode(), softImage.decode()]).catch(() => undefined).then(() => {
+      if (cancelled) return;
+      if (canvasRef.current && image.naturalWidth && softImage.naturalWidth && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) stopRain = startRainGlass(canvasRef.current, image, softImage);
       decoded = true;
       begin();
     });
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
+      stopRain();
       window.cancelAnimationFrame(frameOne);
       window.cancelAnimationFrame(frameTwo);
       window.clearTimeout(settle);
@@ -91,7 +100,8 @@ export function SplashAnimation({ ready = true }: { ready?: boolean }) {
   return (
     <div className="rainflower-stage" aria-hidden="true" style={{ position: "absolute", inset: 0, overflow: "hidden", background: "#a4b4c8", pointerEvents: "none" }}>
       <div className="rainflower-background" />
-      <div className="rainflower-title" style={{ visibility: started ? "visible" : "hidden", color: "#7b88a2", opacity: 0.97 }}>
+      <canvas ref={canvasRef} className="rainflower-rain" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", opacity: 0 }} />
+      <div className="rainflower-title" style={{ visibility: started ? "visible" : "hidden", color: "#7b88a2", opacity: 0.97, filter: "blur(0.38px)" }}>
         <svg viewBox="-26.5 0 500 240" className="rainflower-hand" focusable="false">
           <defs>
             <mask id={maskId} maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse" x="-100" y="-100" width="700" height="440" style={{ maskType: "luminance" }}>
@@ -107,8 +117,8 @@ export function SplashAnimation({ ready = true }: { ready?: boolean }) {
       </div>
       <style jsx global>{`
         .splash-root .rainflower-stage { position:absolute; inset:0; overflow:hidden; background:#a4b4c8; pointer-events:none; }
-        .splash-root .rainflower-background { position:absolute; inset:0; background:url('/images/splash-rainflower-v1.webp') center center / cover no-repeat; }
-        .splash-root .rainflower-title { position:absolute; top:max(14%, calc(env(safe-area-inset-top, 0px) + 48px)); left:0; width:100%; color:#7b88a2; opacity:.97; }
+        .splash-root .rainflower-background { position:absolute; inset:0; background:url('/images/splash-lightrain-v2.webp') center center / cover no-repeat; }
+        .splash-root .rainflower-title { z-index:2; position:absolute; top:max(14%, calc(env(safe-area-inset-top, 0px) + 48px)); left:0; width:100%; color:#7b88a2; opacity:.97; }
         .splash-root .rainflower-hand { display:block; width:62%; max-width:292px; height:auto; margin:7px auto 0; overflow:visible; }
         .splash-root .rainflower-pen { stroke-dasharray:1; stroke-dashoffset:1; }
         @keyframes rainflower-write { to { stroke-dashoffset:0; } }
