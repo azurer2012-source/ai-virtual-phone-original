@@ -93,11 +93,7 @@ function blockPlainText(block: DiaryEntryBlock): string {
 }
 
 function getEntryMarkers(entry: DiaryEntry): string[] {
-  return Array.from(new Set([
-    entry.mood,
-    ...entry.tags,
-    entry.weather,
-  ].map(item => item.trim()).filter(Boolean))).slice(0, 4);
+  return Array.from(new Set(entry.tags.map(item => item.trim()).filter(item => Boolean(item) && item !== entry.mood.trim())));
 }
 
 function DiaryWritingStatus({ label = "写入中" }: { label?: string }) {
@@ -589,9 +585,13 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
     [activeCharacterId, books],
   );
   const activeBookBusy = Boolean(activeBook && generatingCharacterIds.includes(activeBook.characterId));
+  const entryNumber = (entry: DiaryEntry) => {
+    const index = activeBook?.entries.findIndex(item => item.id === entry.id) ?? -1;
+    return activeBook && index >= 0 ? activeBook.entries.length - index : undefined;
+  };
 
   return (
-    <section className={`diary-app diary-entry-app ${entryDrag ? "is-entry-dragging" : ""}`} style={diaryEntryStyle}>
+    <section className={`diary-app diary-entry-app ${activeBook ? "is-character-diary-view" : ""} ${entryDrag ? "is-entry-dragging" : ""}`} style={diaryEntryStyle}>
       {generatingCharacterIds.length > 0 && (
         <div className="diary-generating-toast" role="status">
           <span className="diary-generating-toast-spinner" aria-hidden="true" />
@@ -644,10 +644,11 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
           </div>
         ) : activeBook ? (
           <div className="diary-entry-list">
-            {activeBook.entries.map(entry => (
+            {activeBook.entries.map((entry, index) => (
               <DiaryEntryCard
                 key={entry.id}
                 entry={entry}
+                number={activeBook.entries.length - index}
                 isDragSource={entryDrag?.entry.id === entry.id}
                 onPointerDown={(event) => handleEntryPointerDown(event, entry)}
                 onPointerMove={handleEntryPointerMove}
@@ -734,7 +735,7 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
       ) : null}
 
       {activeEntry ? (
-        <DiaryEntryDetail entry={activeEntry} onClose={() => setActiveEntry(null)} />
+        <DiaryEntryDetail entry={activeEntry} number={entryNumber(activeEntry)} onClose={() => setActiveEntry(null)} />
       ) : null}
 
       {deleteCandidateEntry ? (
@@ -773,7 +774,7 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
 
       {entryDrag ? (
         <div
-          className="diary-entry-card diary-entry-drag-ghost"
+          className="diary-entry-card diary-entry-paper-card diary-entry-drag-ghost"
           style={{
             left: entryDrag.x,
             top: entryDrag.y,
@@ -781,7 +782,7 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
             minHeight: entryDrag.height,
           }}
         >
-          <DiaryEntryCardContent entry={entryDrag.entry} />
+          <DiaryEntryCardContent entry={entryDrag.entry} number={entryNumber(entryDrag.entry)} />
         </div>
       ) : null}
     </section>
@@ -825,22 +826,31 @@ function DiaryBookCover({ book, busy, onOpen }: { book: DiaryBook; busy: boolean
   );
 }
 
-function DiaryEntryCardContent({ entry }: { entry: DiaryEntry }) {
+function DiaryPaperMetadata({ entry, number }: { entry: DiaryEntry; number?: number }) {
+  return (
+    <span className="diary-paper-metadata">
+      <span>DIARY{number !== undefined ? ` / ${String(number).padStart(3, "0")}` : ""}</span>
+      <time dateTime={entry.createdAt}>{formatEntryTime(entry.createdAt)}</time>
+    </span>
+  );
+}
+
+function DiaryEntryCardContent({ entry, number }: { entry: DiaryEntry; number?: number }) {
   const preview = entry.blocks.map(blockPlainText).filter(Boolean).join(" ");
   const markers = getEntryMarkers(entry);
   return (
     <>
-      <span className="diary-entry-card-kicker">DIARY</span>
+      <DiaryPaperMetadata entry={entry} number={number} />
+      <strong>{entry.title}</strong>
+      {entry.mood.trim() ? <span className="diary-paper-mood">{entry.mood}</span> : null}
+      <span className="diary-entry-card-text">{clipText(preview || entry.body, 130)}</span>
       {markers.length > 0 ? (
         <span className="diary-entry-card-markers">
           {markers.map(marker => <span key={marker} className="diary-entry-marker">{marker}</span>)}
         </span>
       ) : null}
-      <strong>{entry.title}</strong>
-      <span className="diary-entry-card-text">{clipText(preview || entry.body, 130)}</span>
       <span className="diary-entry-card-meta">
         <span>{entry.characterName}</span>
-        <time>{formatEntryTime(entry.createdAt)}</time>
       </span>
     </>
   );
@@ -848,6 +858,7 @@ function DiaryEntryCardContent({ entry }: { entry: DiaryEntry }) {
 
 function DiaryEntryCard({
   entry,
+  number,
   isDragSource,
   onClick,
   onPointerDown,
@@ -857,6 +868,7 @@ function DiaryEntryCard({
   onPointerLeave,
 }: {
   entry: DiaryEntry;
+  number: number;
   isDragSource: boolean;
   onClick: (event: MouseEvent<HTMLButtonElement>) => void;
   onPointerDown: (event: PointerEvent<HTMLButtonElement>) => void;
@@ -868,7 +880,7 @@ function DiaryEntryCard({
   return (
     <button
       type="button"
-      className={`diary-entry-card ${isDragSource ? "is-drag-source" : ""}`}
+      className={`diary-entry-card diary-entry-paper-card ${isDragSource ? "is-drag-source" : ""}`}
       draggable={false}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -878,7 +890,7 @@ function DiaryEntryCard({
       onContextMenu={event => event.preventDefault()}
       onClick={onClick}
     >
-      <DiaryEntryCardContent entry={entry} />
+      <DiaryEntryCardContent entry={entry} number={number} />
     </button>
   );
 }
@@ -1113,37 +1125,51 @@ function CharacterAvatarGrid({ characters, selectedIds, busyIds, disabled, onTog
   );
 }
 
-function DiaryEntryDetail({ entry, onClose }: { entry: DiaryEntry; onClose: () => void }) {
-  const markers = getEntryMarkers(entry);
+function DiaryDoodle({ kind }: { kind: "smile" | "leaf" | "star" | "seedling" }) {
   return (
-    <div className="nw-modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
+    <svg className={`diary-paper-doodle diary-paper-doodle-${kind}`} viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" strokeLinejoin="round">
+      {kind === "smile" ? <><circle cx="16" cy="19" r="1" fill="currentColor" /><circle cx="28" cy="18" r="1" fill="currentColor" /><path d="M15 26 Q22 34 30 25 M35 13 l5 -5 M38 18 l6 -2" /></> : null}
+      {kind === "star" ? <><path d="M23 8 L25 19 36 23 25 26 22 38 18 26 8 23 19 19 Z M36 10 l2 -4 M40 14 l5 -1" /></> : null}
+      {kind === "leaf" ? <><path d="M7 43 Q17 25 39 7 M17 27 Q7 24 10 12 Q20 17 17 27 M25 20 Q21 9 34 5 Q34 15 25 20 M18 29 Q29 20 37 27 Q28 34 18 29" /><path d="M10 15 l7 12 M27 18 l5 -9 M20 28 l13 -1" opacity=".55" /></> : null}
+      {kind === "seedling" ? <><path d="M24 40 Q24 27 23 18 M23 26 Q10 28 8 14 Q20 14 23 26 M23 20 Q27 8 40 10 Q37 23 23 20 M12 41 Q23 38 36 41" /></> : null}
+    </svg>
+  );
+}
+
+function DiaryEntryDetail({ entry, number, onClose }: { entry: DiaryEntry; number?: number; onClose: () => void }) {
+  const markers = getEntryMarkers(entry);
+  const alternate = hashText(entry.id) % 3 === 0;
+  return (
+    <div className="nw-modal-backdrop diary-entry-detail-backdrop" role="dialog" aria-modal="true" aria-label="日记详情" onClick={onClose}>
       <article className="diary-entry-detail-paper" onClick={(event) => event.stopPropagation()}>
-        <span className="diary-entry-paper-clip" aria-hidden="true">
-          <span />
-        </span>
+        <button type="button" className="diary-paper-close" onClick={onClose} aria-label="关闭日记"><X size={19} strokeWidth={1.5} /></button>
         <div className="diary-entry-detail-scroll">
           <header>
-            <div>
-              <span>日记详情</span>
+            <DiaryPaperMetadata entry={entry} number={number} />
+            <div className="diary-paper-title-row">
               <h2>{entry.title}</h2>
+              <DiaryDoodle kind={alternate ? "star" : "smile"} />
             </div>
-            <div className="diary-entry-detail-top">
-              <button type="button" onClick={onClose}>关闭</button>
-              {markers.length > 0 ? (
-                <span className="diary-entry-detail-markers">
-                  {markers.map(marker => <span key={marker} className="diary-entry-marker">{marker}</span>)}
-                </span>
-              ) : null}
-            </div>
+            {entry.mood.trim() ? <span className="diary-paper-mood">{entry.mood}</span> : null}
+            {markers.length > 0 ? (
+              <span className="diary-entry-detail-markers">
+                {markers.map(marker => <span key={marker} className="diary-entry-marker">{marker}</span>)}
+              </span>
+            ) : null}
           </header>
           <div className="diary-entry-blocks">
             {entry.blocks.map((block, index) => (
               <DiaryBlockView key={`${block.type}-${index}`} block={block} />
             ))}
           </div>
+          {entry.weather.trim() ? (
+            <p className="diary-paper-weather">
+              <span className="diary-paper-weather-label">天气 · </span>{entry.weather}
+            </p>
+          ) : null}
           <footer className="diary-entry-detail-signature">
-            <span>{entry.characterName}</span>
-            <time>{formatEntryTime(entry.createdAt)}</time>
+            <DiaryDoodle kind={alternate ? "seedling" : "leaf"} />
+            <span className="diary-paper-signature-text">{entry.characterName} <time dateTime={entry.createdAt}>{formatEntryTime(entry.createdAt)}</time></span>
           </footer>
         </div>
       </article>
