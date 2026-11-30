@@ -93,10 +93,7 @@ function blockPlainText(block: DiaryEntryBlock): string {
 }
 
 function getEntryMarkers(entry: DiaryEntry): string[] {
-  return Array.from(new Set([
-    ...entry.tags,
-    entry.weather,
-  ].map(item => item.trim()).filter(item => Boolean(item) && item !== entry.mood.trim())));
+  return Array.from(new Set(entry.tags.map(item => item.trim()).filter(item => Boolean(item) && item !== entry.mood.trim())));
 }
 
 function DiaryWritingStatus({ label = "写入中" }: { label?: string }) {
