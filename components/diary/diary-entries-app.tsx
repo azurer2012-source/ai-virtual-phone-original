@@ -1162,6 +1162,11 @@ function DiaryEntryDetail({ entry, number, onClose }: { entry: DiaryEntry; numbe
               <DiaryBlockView key={`${block.type}-${index}`} block={block} />
             ))}
           </div>
+          {entry.weather.trim() ? (
+            <p className="diary-paper-weather">
+              <span className="diary-paper-weather-label">天气 · </span>{entry.weather}
+            </p>
+          ) : null}
           <footer className="diary-entry-detail-signature">
             <DiaryDoodle kind={alternate ? "seedling" : "leaf"} />
             <span className="diary-paper-signature-text">{entry.characterName} <time dateTime={entry.createdAt}>{formatEntryTime(entry.createdAt)}</time></span>

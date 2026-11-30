@@ -4272,6 +4272,22 @@
   text-decoration-thickness: 1px;
 }
 
+.diary-entry-app .diary-paper-weather {
+  margin: 22px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--diary-paper-rule, #dedad2);
+  color: var(--diary-paper-muted, #77766e);
+  font-size: calc(13px * var(--app-text-scale, 1) * var(--diary-entry-font-scale, 1));
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diary-entry-app .diary-paper-weather-label {
+  color: #67665e;
+  font-family: var(--diary-entry-font-family) !important;
+}
+
 .diary-entry-app .diary-entry-detail-signature {
   justify-content: space-between;
   align-items: flex-end;
