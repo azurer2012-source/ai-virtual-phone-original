@@ -4,10 +4,12 @@
 //  - serverProxy 标记（OpenCode 网关）：改发本站 /api/llm-proxy，由服务端转发，
 //    绕过 opencode.ai 未开放浏览器 CORS 的问题。
 
+import { captureCacheRequest } from "./cache-diagnostics";
 import type { LlmRequestPayload } from "./llm-provider-adapter";
 
 export type FetchLlmPayloadOptions = {
     signal?: AbortSignal;
+    diagnosticSessionId?: string;
 };
 
 export function fetchLlmPayload(
@@ -15,6 +17,7 @@ export function fetchLlmPayload(
     options: FetchLlmPayloadOptions = {},
 ): Promise<Response> {
     const bodyText = JSON.stringify(payload.body);
+    try { captureCacheRequest(payload, options.diagnosticSessionId); } catch { /* Diagnostics must never interrupt a request. */ }
     if (payload.serverProxy) {
         return fetch("/api/llm-proxy", {
             method: "POST",

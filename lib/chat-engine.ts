@@ -830,7 +830,7 @@ export async function sendLLMStreamRequest(
 
     try {
         const startedAt = Date.now();
-        const response = await fetchLlmPayload(request, { signal: llmAbort.signal });
+        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId });
         if (!response.ok) {
             const errorText = await response.text();
             const requestId = response.headers.get("x-float-request-id");
@@ -1001,7 +1001,7 @@ export async function sendLLMRequest(
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
 
     try {
-        const response = await fetchLlmPayload(request, { signal: llmAbort.signal });
+        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId });
 
         if (!response.ok) {
             const errorText = await response.text();
@@ -1180,7 +1180,7 @@ export async function sendLLMToolStreamRequest(
     const firedToolCallStarts = new Set<number>();
 
     try {
-        const response = await fetchLlmPayload(request, { signal: llmAbort.signal });
+        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId });
 
         if (!response.ok) {
             const errorText = await response.text();
@@ -1335,7 +1335,7 @@ export async function sendLLMToolRequest(
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
 
     try {
-        const response = await fetchLlmPayload(request, { signal: llmAbort.signal });
+        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId });
 
         if (!response.ok) {
             const errorText = await response.text();

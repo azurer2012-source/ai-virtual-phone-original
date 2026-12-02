@@ -1,5 +1,7 @@
 "use client";
 
+import { CacheDiagnosticsPanel } from "./cache-diagnostics-panel";
+
 import { useState, useEffect, useMemo, type CSSProperties } from "react";
 import CSSSchemeBar from "@/components/ui/css-scheme-picker";
 import {
@@ -692,6 +694,7 @@ function ApiLogViewer({ onBack }: { onBack: () => void }) {
             ) : undefined}
         >
             <div className="page-menu">
+                <CacheDiagnosticsPanel />
                 {logs.length === 0 ? (
                     <div className="ui-empty">
                         <span className="menu-desc">还没有 API 调用记录</span>
