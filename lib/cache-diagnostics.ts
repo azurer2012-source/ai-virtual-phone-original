@@ -3,6 +3,8 @@ import type { LlmRequestPayload } from "./llm-provider-adapter";
 export type CacheSnapshot = {
     id: string; time: string; session: string; endpoint: string;
     body: Record<string, unknown>; markers: (string | undefined)[]; summary: string;
+    response?: { completedAt: string; elapsedMs: number; status?: number; outcome: string;
+        usage?: Record<string, unknown>; cachedTokens?: number; inputTokens?: number; cacheReported: boolean };
 };
 let enabled = false;
 let snapshots: CacheSnapshot[] = [];
@@ -47,4 +49,53 @@ export function captureCacheRequest(payload: LlmRequestPayload, session?: string
     snapshots.push(current);
     while (snapshots.length > 8 || (snapshots.length > 1 && serialize(snapshots).length > 8_000_000)) snapshots.shift();
     notify();
+    return current.id;
+}
+
+export function finishCacheRequest(id: string, outcome: string, status?: number, usage?: Record<string, unknown>) {
+    const item = snapshots.find(item => item.id === id);
+    if (!item) return;
+    const details = usage?.prompt_tokens_details as Record<string, unknown> | undefined;
+    const cached = details?.cached_tokens ?? usage?.cachedContentTokenCount ?? usage?.cache_read_input_tokens;
+    const input = usage?.prompt_tokens ?? usage?.promptTokenCount;
+    item.response = { completedAt: new Date().toISOString(), elapsedMs: Date.now() - Date.parse(item.time), status, outcome,
+        usage, cachedTokens: typeof cached === "number" ? cached : undefined,
+        inputTokens: typeof input === "number" ? input : undefined, cacheReported: typeof cached === "number" };
+    notify();
+}
+
+/** Read a clone only when diagnostics are enabled; never consume the caller's response. */
+export async function captureCacheResponse(id: string, response: Response) {
+    let usage: Record<string, unknown> | undefined;
+    const inspect = (text: string) => {
+        try {
+            const value = JSON.parse(text);
+            const found = value.usage ?? value.usageMetadata;
+            if (found && typeof found === "object") usage = { ...usage, ...found };
+        } catch { /* SSE markers and incomplete/error payloads have no usage. */ }
+    };
+    const reader = response.body?.getReader();
+    if (!reader) { finishCacheRequest(id, "empty", response.status); return; }
+    const decoder = new TextDecoder();
+    const streaming = response.headers.get("content-type")?.includes("text/event-stream");
+    let buffer = "";
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            buffer += decoder.decode(value, { stream: !done });
+            if (streaming) {
+                const lines = buffer.split(/\r?\n/); buffer = lines.pop() || "";
+                for (const line of lines) if (line.startsWith("data:")) inspect(line.slice(5).trim());
+            }
+            if (buffer.length > 2_000_000) {
+                void reader.cancel().catch(() => undefined);
+                finishCacheRequest(id, "diagnostic_limit", response.status, usage); return;
+            }
+            if (done) break;
+        }
+        if (streaming) { if (buffer.startsWith("data:")) inspect(buffer.slice(5).trim()); }
+        else inspect(buffer);
+        finishCacheRequest(id, response.ok ? "complete" : "http_error", response.status, usage);
+    } catch { finishCacheRequest(id, "interrupted", response.status, usage); }
+    finally { reader.releaseLock(); }
 }

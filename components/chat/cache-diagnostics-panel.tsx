@@ -26,13 +26,18 @@ export function CacheDiagnosticsPanel() {
         {state.enabled && <>
             <p className="ts-12">导出包含完整聊天和预设，请仅分享给可信的人；不包含请求头和地址中的密钥。捕获的是浏览器发出的请求，服务端仍可能转换参数。</p>
             <div className="flex gap-4">
-                <button type="button" disabled={!state.snapshots.length} onClick={download}>导出完整请求</button>
+                <button type="button" disabled={!state.snapshots.length} onClick={download}>导出请求与缓存统计</button>
                 <button type="button" onClick={clearCacheDiagnostics}>清除样本</button>
             </div>
             {!state.snapshots.length && <p>等待开启后的聊天请求。</p>}
             {[...state.snapshots].reverse().map(item => <details key={item.id} className="ts-12">
                 <summary>{new Date(item.time).toLocaleTimeString()} · {String(item.body.model || "模型")} · 查看差异</summary>
                 <p className="whitespace-pre-wrap break-words">{item.summary}</p>
+                <p>发送：{new Date(item.time).toLocaleTimeString()}；{item.response
+                    ? <>完成：{new Date(item.response.completedAt).toLocaleTimeString()}，耗时 {(item.response.elapsedMs / 1000).toFixed(1)} 秒。{item.response.outcome === "complete" ? "已完成" : "响应未正常完成或诊断不完整"}。{item.response.cacheReported
+                        ? <>缓存读取：{item.response.cachedTokens} tokens{item.response.inputTokens ? ` / 输入 ${item.response.inputTokens}（${((item.response.cachedTokens || 0) / item.response.inputTokens * 100).toFixed(1)}%）` : ""}</>
+                        : "未返回缓存读取字段（不等于明确为零）"}</>
+                    : "等待响应结束"}</p>
             </details>)}
         </>}
     </section>;

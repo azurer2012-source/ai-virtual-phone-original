@@ -4,7 +4,7 @@
 //  - serverProxy 标记（OpenCode 网关）：改发本站 /api/llm-proxy，由服务端转发，
 //    绕过 opencode.ai 未开放浏览器 CORS 的问题。
 
-import { captureCacheRequest } from "./cache-diagnostics";
+import { captureCacheRequest, captureCacheResponse, finishCacheRequest } from "./cache-diagnostics";
 import type { LlmRequestPayload } from "./llm-provider-adapter";
 
 export type FetchLlmPayloadOptions = {
@@ -17,9 +17,19 @@ export function fetchLlmPayload(
     options: FetchLlmPayloadOptions = {},
 ): Promise<Response> {
     const bodyText = JSON.stringify(payload.body);
-    try { captureCacheRequest(payload, options.diagnosticSessionId); } catch { /* Diagnostics must never interrupt a request. */ }
+    let diagnosticId: string | undefined;
+    try { diagnosticId = captureCacheRequest(payload, options.diagnosticSessionId); } catch { /* Diagnostics must never interrupt a request. */ }
+    const observe = (pending: Promise<Response>): Promise<Response> => pending.then(response => {
+        if (diagnosticId) {
+            try { void captureCacheResponse(diagnosticId, response.clone()).catch(() => undefined); } catch { /* No effect on delivery. */ }
+        }
+        return response;
+    }, error => {
+        if (diagnosticId) finishCacheRequest(diagnosticId, options.signal?.aborted ? "aborted" : "network_error");
+        throw error;
+    });
     if (payload.serverProxy) {
-        return fetch("/api/llm-proxy", {
+        return observe(fetch("/api/llm-proxy", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -28,12 +38,12 @@ export function fetchLlmPayload(
                 body: bodyText,
             }),
             signal: options.signal,
-        });
+        }));
     }
-    return fetch(payload.url, {
+    return observe(fetch(payload.url, {
         method: "POST",
         headers: payload.headers,
         body: bodyText,
         signal: options.signal,
-    });
+    }));
 }
