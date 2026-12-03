@@ -1,5 +1,6 @@
 // lib/llm-prompt-assembler.ts
 
+import { createChatRuntimeContext } from "./chat-runtime-context";
 import { Character } from "./character-types";
 import { ChatMessage } from "./chat-storage";
 import type { StateValue } from "./chat-storage";
@@ -55,6 +56,8 @@ export interface AssemblerInput {
     featureFilterEnabled?: boolean;
     nativeToolHistory?: boolean;
     initialStateValues?: StateValue[];
+    separateRuntimeContext?: boolean;
+    runtimeTimeEnabled?: boolean;
     followUpCount?: number;
     followUpDelay?: number;
     timedWakeElapsedMinutes?: number;
@@ -641,6 +644,8 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
     // {{state}} is the explicit state update input; keep it separate from chat history/short-term memory.
     const latestStateValues = input.initialStateValues ?? findLatestStateValues(history);
     const stateStr = formatStateValuesForPrompt(latestStateValues);
+    const runtimeContext = input.separateRuntimeContext && preset
+        ? createChatRuntimeContext(input.runtimeTimeEnabled !== false, Boolean(input.statusRegionSection?.trim())) : undefined;
 
     if (preset) {
         // ════════════════════════════════════════════════════════
@@ -659,6 +664,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         engine.personality = character.personality ?? "";
         engine.persona = userIdentity?.bio ?? "";
         engine.stateStr = stateStr;
+        runtimeContext?.attach(engine);
         engine.followUpCount = followUpCount;
         engine.followUpDelay = followUpDelay;
         engine.timedWakeElapsedMinutes = String(timedWakeElapsedMinutes);
@@ -1124,6 +1130,8 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
         }
     }
 
+    const runtimeMessage = runtimeContext?.message();
+    if (runtimeMessage) finalPayload.push(runtimeMessage);
     return finalPayload;
 }
 

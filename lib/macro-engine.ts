@@ -7,6 +7,7 @@ import { buildCharacterTimeContext, getSystemTimeZone } from "./character-time";
 const TRIM_SENTINEL = "\x00TRIM\x00";
 
 export class MacroEngine {
+    runtimeMacroResolver?: (body: string) => string | undefined;
     localVars: Map<string, string> = new Map();
     globalVars: Map<string, string> = new Map();
     charName: string;
@@ -123,6 +124,8 @@ export class MacroEngine {
 
     /** Resolve a single macro body (content between {{ and }}). */
     private resolve(body: string): string {
+        const runtimeValue = this.runtimeMacroResolver?.(body);
+        if (runtimeValue !== undefined) return runtimeValue;
         // Comment: {{//...}}
         if (body.startsWith("//")) {
             return "";

@@ -34,6 +34,8 @@ export type ChatContact = {
 };
 
 export type ChatSession = {
+    separateRuntimeContext?: boolean;
+    runtimeTimeEnabled?: boolean;
     id: string;
     contactId: string;
     lastMessageId?: string;

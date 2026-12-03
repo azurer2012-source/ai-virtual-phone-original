@@ -1978,6 +1978,8 @@ export async function buildChatPromptMessages(
         appId: resolvedAppId,
         appTags: effectiveAppTags,
         initialStateValues: getLatestCharacterStateValues(character.id),
+        separateRuntimeContext: resolvedAppId === "chat" && !isOfflineMode && !session.isGroup && session.separateRuntimeContext === true,
+        runtimeTimeEnabled: session.runtimeTimeEnabled !== false,
         followUpCount: options?.followUpCount,
         followUpDelay: options?.followUpDelay,
         timedWakeElapsedMinutes: options?.timedWakeElapsedMinutes,
