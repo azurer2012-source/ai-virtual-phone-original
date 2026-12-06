@@ -926,6 +926,7 @@ export function prepareShortTermContext(
         history?: ChatMessage[];
         excludeGroupSessionId?: string;
         excludeOfflineSessionId?: string;
+        offlineMode?: boolean;
         includeNativeToolHistory?: boolean;
         includeDirectChatEntries?: boolean;
         timeAware?: boolean;
@@ -951,7 +952,9 @@ export function prepareShortTermContext(
 
     // Activation context: full timeline for keyword matching (not truncated)
     const wbActivationContext = timeline.slice(-10).map(e => e.content).join("\n");
-    const budget = memConfig.shortTermTokenBudget;
+    const budget = options?.offlineMode
+        ? (memConfig.shortTermOfflineTokenBudget ?? memConfig.shortTermTokenBudget)
+        : memConfig.shortTermTokenBudget;
     const currentTag = getFeatureTag(appId);
     const history = options?.history ?? [];
     const characterName = loadCharacters().find(c => c.id === characterId)?.name ?? "角色";
@@ -1184,6 +1187,7 @@ export function prepareGroupShortTermContext(
         userName?: string;
         excludeGroupSessionId?: string;
         excludeOfflineSessionId?: string;
+        offlineMode?: boolean;
         includeNativeToolHistory?: boolean;
         timeAware?: boolean;
         promptTimestampOptions?: PromptTimestampOptions;
@@ -1223,7 +1227,9 @@ export function prepareGroupShortTermContext(
     ].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
     const wbActivationContext = activationPool.slice(-10).map(item => item.content).join("\n");
 
-    const budget = memConfig.shortTermTokenBudget;
+    const budget = options?.offlineMode
+        ? (memConfig.shortTermOfflineTokenBudget ?? memConfig.shortTermTokenBudget)
+        : memConfig.shortTermTokenBudget;
 
     const raw: { tag: string; order: number; entries: NativeTimelineEntry[] }[] = [];
 

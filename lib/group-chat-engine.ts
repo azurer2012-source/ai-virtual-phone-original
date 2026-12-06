@@ -347,6 +347,7 @@ async function buildGroupChatPromptMessages(
             : (charSlot.worldBookIds || []).map(id => allWorldBooks.find(w => w.id === id)).filter(Boolean) as typeof allWorldBooks;
         const { wbActivationContext } = prepareShortTermContext(charId, "group_chat", {
             userName,
+            offlineMode: isOfflineMode,
             excludeGroupSessionId: isOfflineMode ? undefined : session.id,
             excludeOfflineSessionId: options?.excludeOfflineSessionId,
             promptTimestampOptions: getPromptTimestampOptionsForTimeContext(memberTimeContext),
@@ -393,6 +394,7 @@ async function buildGroupChatPromptMessages(
         unifiedRecentItems,
     } = prepareGroupShortTermContext(participantIds, annotatedHistory, {
         userName,
+        offlineMode: isOfflineMode,
         excludeGroupSessionId: isOfflineMode ? undefined : session.id,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
         includeNativeToolHistory: usesNativeActions,

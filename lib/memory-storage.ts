@@ -176,13 +176,16 @@ export async function getMemoryCountByType(
 // ── Config (localStorage for fast sync access) ──
 
 export function loadMemoryConfig(): MemoryConfig {
-    if (typeof window === "undefined") return { ...DEFAULT_MEMORY_CONFIG };
+    if (typeof window === "undefined") return { ...DEFAULT_MEMORY_CONFIG, shortTermOfflineTokenBudget: DEFAULT_MEMORY_CONFIG.shortTermTokenBudget };
     try {
         const raw = kvGet(CONFIG_KEY);
-        if (!raw) return { ...DEFAULT_MEMORY_CONFIG };
-        return { ...DEFAULT_MEMORY_CONFIG, ...JSON.parse(raw) };
+        if (!raw) return { ...DEFAULT_MEMORY_CONFIG, shortTermOfflineTokenBudget: DEFAULT_MEMORY_CONFIG.shortTermTokenBudget };
+        const saved = JSON.parse(raw);
+        return { ...DEFAULT_MEMORY_CONFIG, ...saved,
+            shortTermOfflineTokenBudget: saved.shortTermOfflineTokenBudget ?? saved.shortTermTokenBudget ?? DEFAULT_MEMORY_CONFIG.shortTermTokenBudget,
+        };
     } catch {
-        return { ...DEFAULT_MEMORY_CONFIG };
+        return { ...DEFAULT_MEMORY_CONFIG, shortTermOfflineTokenBudget: DEFAULT_MEMORY_CONFIG.shortTermTokenBudget };
     }
 }
 

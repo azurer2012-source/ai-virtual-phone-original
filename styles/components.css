@@ -5775,3 +5775,31 @@
   gap: 6px;
   padding: 0 10px 8px;
 }
+
+/* Chat information: runtime options expand within the status settings card. */
+.chat-runtime-details-button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+.chat-runtime-details-arrow {
+  display: grid;
+  place-items: center;
+  min-width: 28px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--c-icon);
+  cursor: pointer;
+}
+.chat-runtime-details-arrow svg { transition: transform 150ms ease; }
+.chat-info-menu .chat-runtime-time-settings { padding-left: 72px; }

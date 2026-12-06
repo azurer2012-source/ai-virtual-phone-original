@@ -31,16 +31,18 @@ import { BINDING_ACCENTS } from "@/lib/ui-accent-colors";
 
 type MemoryView = "list" | "detail" | "settings";
 type MemoryTab = "short" | "shared" | "core" | "long";
-type MemoryBudgetKey = "shortTermTokenBudget" | "coreMemoryTokenBudget" | "longTermTokenBudget";
+type MemoryBudgetKey = "shortTermOfflineTokenBudget" | "shortTermTokenBudget" | "coreMemoryTokenBudget" | "longTermTokenBudget";
 
 const MEMORY_TOKEN_BUDGET_MAX = 100000;
 const MEMORY_TOKEN_BUDGET_MIN: Record<MemoryBudgetKey, number> = {
     shortTermTokenBudget: 1000,
+    shortTermOfflineTokenBudget: 1000,
     coreMemoryTokenBudget: 100,
     longTermTokenBudget: 200,
 };
 const MEMORY_TOKEN_BUDGET_STEP: Record<MemoryBudgetKey, number> = {
-    shortTermTokenBudget: 5000,
+    shortTermTokenBudget: 1000,
+    shortTermOfflineTokenBudget: 1000,
     coreMemoryTokenBudget: 1000,
     longTermTokenBudget: 1000,
 };
@@ -139,7 +141,26 @@ function MemorySettingsSliderItem({
                     <span className="menu-label">{label}</span>
                     <span className="menu-desc">{desc}</span>
                 </div>
-                <span className="ui-slider-value memory-slider-current">{value}</span>
+                <input
+                    key={value}
+                    type="number"
+                    min={min}
+                    max={max}
+                    step={1}
+                    defaultValue={value}
+                    className="ui-slider-value memory-slider-current"
+                    style={{ width: "7ch", textAlign: "right" }}
+                    aria-label={label + " token 数值"}
+                    onBlur={e => {
+                        const entered = e.currentTarget.value.trim();
+                        const next = Number(entered);
+                        if (!entered || !Number.isFinite(next)) { e.currentTarget.value = String(value); return; }
+                        const clamped = Math.min(max, Math.max(min, Math.round(next)));
+                        e.currentTarget.value = String(clamped);
+                        onChange(clamped);
+                    }}
+                    onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                />
             </div>
             <input
                 type="range"
@@ -1009,13 +1030,24 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                     <MemorySettingsSliderItem
                         icon={Users}
                         color={BINDING_ACCENTS.voice}
-                        label="短期记忆+最近上下文"
-                        desc="聊天历史、朋友圈、群聊与跨应用近期事件截断量"
+                        label="线上短期记忆＋最近上下文"
+                        desc="线上私聊、群聊及其他功能的近期上下文总预算"
                         value={config.shortTermTokenBudget}
                         min={MEMORY_TOKEN_BUDGET_MIN.shortTermTokenBudget}
                         max={MEMORY_TOKEN_BUDGET_MAX}
                         step={MEMORY_TOKEN_BUDGET_STEP.shortTermTokenBudget}
                         onChange={value => saveBudget("shortTermTokenBudget", value)}
+                    />
+                    <MemorySettingsSliderItem
+                        icon={Users}
+                        color={BINDING_ACCENTS.voice}
+                        label="线下短期记忆＋最近上下文"
+                        desc="线下私聊和群聊的近期上下文总预算；长篇内容可单独调高"
+                        value={config.shortTermOfflineTokenBudget ?? config.shortTermTokenBudget}
+                        min={MEMORY_TOKEN_BUDGET_MIN.shortTermOfflineTokenBudget}
+                        max={MEMORY_TOKEN_BUDGET_MAX}
+                        step={MEMORY_TOKEN_BUDGET_STEP.shortTermOfflineTokenBudget}
+                        onChange={value => saveBudget("shortTermOfflineTokenBudget", value)}
                     />
                     <MemorySettingsSliderItem
                         icon={Archive}

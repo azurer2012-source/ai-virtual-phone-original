@@ -304,6 +304,7 @@ export function ChatSettingsPanel({
     const [videoBackground, setVideoBackground] = useState<string>(session.videoBackground || "");
     const [voiceBackground, setVoiceBackground] = useState<string>(session.voiceBackground || "");
     const [separateRuntimeContext, setSeparateRuntimeContext] = useState(session.separateRuntimeContext === true);
+    const [runtimeDetailsExpanded, setRuntimeDetailsExpanded] = useState(false);
     const [runtimeTimeEnabled, setRuntimeTimeEnabled] = useState(session.runtimeTimeEnabled !== false);
     const [isPinned, setIsPinned] = useState(session.isPinned || false);
     // 自定义状态栏（状态区）
@@ -942,22 +943,40 @@ export function ChatSettingsPanel({
                     </div>
                 )}
 
-                {!session.isGroup && <div className="menu-group">
-                    <div className="menu-item">
-                        <ChatInfoIcon icon={Code} color={BINDING_ACCENTS.preset} />
-                        <div className="menu-label-group"><span className="menu-label">实时资料单独发送（试验）</span><span className="menu-desc">将预设中的时间、日程和当前状态放到本轮末尾；状态栏沿用下方开关。不保证缓存命中。</span></div>
-                        <div className="menu-right"><Toggle checked={separateRuntimeContext} onChange={c => { setSeparateRuntimeContext(c); updateSession({ separateRuntimeContext: c }); }} /></div>
-                    </div>
-                    {separateRuntimeContext && <div className="menu-item">
-                        <div className="menu-label-group"><span className="menu-label">本轮时间与日程</span><span className="menu-desc">控制此模式下预设时间宏的实时资料；历史时间戳仍由全局时间感知控制。</span></div>
-                        <div className="menu-right"><Toggle checked={runtimeTimeEnabled} onChange={c => { setRuntimeTimeEnabled(c); updateSession({ runtimeTimeEnabled: c }); }} /></div>
-                    </div>}
-                </div>}
-                {/* 状态栏（状态区）：原生开关 + 自定义契约/渲染。
-                    群聊同样支持：群回复按 [角色名]: 切段后每段各自解析，
-                    一份契约 + 一份渲染，群里每个角色各出一条状态栏。 */}
-                {(
-                    <div className="menu-group">
+                <div className="menu-group">
+                    {!session.isGroup && <>
+                        <div className="menu-item">
+                            <button
+                                type="button"
+                                className="chat-runtime-details-button"
+                                aria-expanded={runtimeDetailsExpanded}
+                                aria-controls="chat-runtime-time-settings"
+                                onClick={() => setRuntimeDetailsExpanded(value => !value)}
+                            >
+                                <ChatInfoIcon icon={Code} color={BINDING_ACCENTS.preset} />
+                                <span className="menu-label-group">
+                                    <span className="menu-label">实时资料单独发送（试验）</span>
+                                    <span className="menu-desc">将预设中的时间、日程和当前状态放到本轮末尾；状态栏沿用下方开关。不保证缓存命中。</span>
+                                </span>
+                            </button>
+                            <div className="menu-right">
+                                <Toggle checked={separateRuntimeContext} onChange={c => { setSeparateRuntimeContext(c); updateSession({ separateRuntimeContext: c }); }} />
+                                <button
+                                    type="button"
+                                    className="chat-runtime-details-arrow"
+                                    aria-label={runtimeDetailsExpanded ? "收起实时资料设置" : "展开实时资料设置"}
+                                    aria-expanded={runtimeDetailsExpanded}
+                                    aria-controls="chat-runtime-time-settings"
+                                    onClick={() => setRuntimeDetailsExpanded(value => !value)}
+                                ><ChevronRight size={16} style={{ transform: runtimeDetailsExpanded ? "rotate(90deg)" : undefined }} /></button>
+                            </div>
+                        </div>
+                        {runtimeDetailsExpanded && <div className="menu-item chat-runtime-time-settings" id="chat-runtime-time-settings">
+                            <div className="menu-label-group"><span className="menu-label">本轮时间与日程</span><span className="menu-desc">控制此模式下预设时间宏的实时资料；历史时间戳仍由全局时间感知控制。</span></div>
+                            <div className="menu-right"><Toggle disabled={!separateRuntimeContext} checked={runtimeTimeEnabled} onChange={c => { setRuntimeTimeEnabled(c); updateSession({ runtimeTimeEnabled: c }); }} /></div>
+                        </div>}
+                    </>}
+                    {/* 原生与自定义状态栏沿用现有配置和群聊支持。 */}
                         <div className="menu-item">
                             <ChatInfoIcon icon={Code} color={BINDING_ACCENTS.preset} />
                             <div className="menu-label-group">
@@ -1004,8 +1023,7 @@ export function ChatSettingsPanel({
                                 </div>
                             </div>
                         )}
-                    </div>
-                )}
+                </div>
 
                 {/* Toggles */}
                 <div className="menu-group">
