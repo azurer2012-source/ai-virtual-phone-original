@@ -2,6 +2,7 @@
 
 import { createSseJsonParser } from "./sse-json";
 import { measurePromptRequest } from "./prompt-request-stats";
+import { obWriteHistory } from "./ob-write-history";
 import { isOmbreToolset } from "./memory-tool-loading";
 import { maybeAppendShortcutCapability } from "./offline-shortcut-capability";
 import { loadCharacters } from "./character-storage";
@@ -2026,6 +2027,10 @@ export async function buildChatPromptMessages(
         });
     }
     appendEmptyGenerateGuardMessage(llmMessages, config, historyForPrompt);
+    if (resolvedAppId === "chat" && !session.isGroup) {
+        const receipts = obWriteHistory(character.id);
+        if (receipts) llmMessages.push({ role: "system", content: receipts });
+    }
 
     return { llmMessages, character, config, preset, regexes, userIdentity, toolsEnabled };
 }
@@ -2155,7 +2160,7 @@ export async function generateOfflineChatCompletion(
             } else {
                 options?.onToolNotice?.(`${character.name} 正在调用 OB · ${name || call.name}…`);
                 const outcome = server && name && source?.mcpTools?.some(tool => tool.name === name)
-                    ? await executeMcpTool(server, name, call.args, options?.signal, true)
+                    ? await executeMcpTool(server, name, call.args, options?.signal, true, character.id)
                     : { name: call.name, success: false, error: "线下模式仅允许调用已提供的 OB 工具。" };
                 failed ||= !outcome.success;
                 content = formatNativeChatToolResult(outcome);

@@ -1,5 +1,6 @@
 import { recordMcpDiagnostic, classifyMcpResponse } from './mcp-diagnostics';
 import { isOmbreToolset } from './memory-tool-loading';
+import { recordObWrite } from './ob-write-history';
 import type {
     CompositeToolConfig,
     CompositeToolPackageConfig,
@@ -509,7 +510,7 @@ async function executeSingleToolCall(
             if (!server.enabled || !server.discoveredTools) continue;
             if (hint.serverId && server.id !== hint.serverId) continue;
             if (server.discoveredTools.find(t => t.name === call.name)) {
-                return executeMcpTool(server, call.name, call.args, context?.signal, true);
+                return executeMcpTool(server, call.name, call.args, context?.signal, true, context?.characterId);
             }
         }
         return null;
@@ -4172,18 +4173,18 @@ export async function completePendingMcpOAuthCallback(): Promise<{ completed: bo
 const OB_RETRY_KEY = 'float-ob-write-retries-v1';
 const OB_RETRY_DELAY = 10 * 60 * 1000;
 const obWrites = new Set(['hold', 'grow', 'trace', 'plan', 'letter_write', 'letter_lock_update', 'anchor', 'release']);
-type ObRetry = { id: string; serverId: string; name: string; args: Record<string, unknown>; due: number };
+type ObRetry = { characterId?: string; id: string; serverId: string; name: string; args: Record<string, unknown>; due: number };
 
 function readObRetries(): ObRetry[] {
     try { return JSON.parse(localStorage.getItem(OB_RETRY_KEY) || '[]'); } catch { return []; }
 }
 
-async function enqueueObRetry(serverId: string, name: string, args: Record<string, unknown>): Promise<boolean> {
+async function enqueueObRetry(serverId: string, name: string, args: Record<string, unknown>, characterId?: string): Promise<boolean> {
     try {
         return await navigator.locks.request(OB_RETRY_KEY, () => {
             const pending = readObRetries();
             if (pending.some(row => row.serverId === serverId && row.name === name && JSON.stringify(row.args) === JSON.stringify(args))) return true;
-            localStorage.setItem(OB_RETRY_KEY, JSON.stringify([...pending, { id: crypto.randomUUID(), serverId, name, args, due: Date.now() + OB_RETRY_DELAY }]));
+            localStorage.setItem(OB_RETRY_KEY, JSON.stringify([...pending, { id: crypto.randomUUID(), characterId, serverId, name, args, due: Date.now() + OB_RETRY_DELAY }]));
             return true;
         });
     } catch { return false; }
@@ -4200,7 +4201,7 @@ export function startObWriteRetries() {
                 if (!server) continue;
                 localStorage.setItem(OB_RETRY_KEY, JSON.stringify(readObRetries().filter(item => item.id !== row.id)));
                 if (!server.enabled || !isOmbreToolset(server.discoveredTools || []) || !obWrites.has(row.name) || !server.discoveredTools?.some(tool => tool.name === row.name)) continue;
-                const result = await executeMcpTool(server, row.name, row.args, AbortSignal.timeout(60000)).catch(() => null);
+                const result = await executeMcpTool(server, row.name, row.args, AbortSignal.timeout(60000), false, row.characterId).catch(() => null);
                 const success = !!result?.success && !/OB-E\d+/.test(result.data || '');
                 window.dispatchEvent(new CustomEvent('float-ob-retry-result', { detail: success ? 'OB写入重试成功' : 'OB写入重试未确认，请在OB核对。' }));
             }
@@ -4217,7 +4218,7 @@ export function startObWriteRetries() {
     };
 }
 
-export async function executeMcpTool(server: McpServerConfig, toolName: string, args: Record<string, unknown>, signal?: AbortSignal, retryUnsentWrite = false): Promise<ToolResult> {
+export async function executeMcpTool(server: McpServerConfig, toolName: string, args: Record<string, unknown>, signal?: AbortSignal, retryUnsentWrite = false, characterId?: string): Promise<ToolResult> {
     const isOmbre = isOmbreToolset(server.discoveredTools || []);
     const obWrite = obWrites.has(toolName) && isOmbre;
     const isObDream = isOmbre && toolName === 'dream';
@@ -4230,7 +4231,7 @@ export async function executeMcpTool(server: McpServerConfig, toolName: string, 
         // Ensure initialized
         const init = await mcpInitialize(server, signal);
         if (!init.success) {
-            if (retryUnsentWrite && obWrite && !args.delete && !args.hard_delete && typeof navigator !== 'undefined' && navigator.locks && await enqueueObRetry(server.id, toolName, args)) {
+            if (retryUnsentWrite && obWrite && !args.delete && !args.hard_delete && typeof navigator !== 'undefined' && navigator.locks && await enqueueObRetry(server.id, toolName, args, characterId)) {
                 const notice = 'OB写入尚未发出，10分钟后在Float前台重试一次。请等待，避免重复提交。';
                 return { name: toolName, success: false, error: notice, userNotice: notice };
             }
@@ -4269,7 +4270,11 @@ export async function executeMcpTool(server: McpServerConfig, toolName: string, 
             return { name: toolName, success: false, error: res.error.message };
         }
 
-        return await extractMcpToolResult(toolName, res.result, signal, isObDream);
+        const outcome = await extractMcpToolResult(toolName, res.result, signal, isObDream);
+        if (obWrite && outcome.success && characterId) {
+            recordObWrite(characterId, server.id, toolName, args, outcome.data || outcome.userNotice);
+        }
+        return outcome;
     } catch (err) {
         if (isAbortError(err)) throw err;
         return { name: toolName, success: false, error: String(err) };
