@@ -2028,7 +2028,10 @@ export async function buildChatPromptMessages(
     }
     appendEmptyGenerateGuardMessage(llmMessages, config, historyForPrompt);
     if (resolvedAppId === "chat" && !session.isGroup) {
-        const receipts = obWriteHistory(character.id);
+        const visibleToolResults = isOfflineMode ? [] : llmMessages
+            .filter(message => message.role === "tool" && typeof message.content === "string")
+            .map(message => message.content as string);
+        const receipts = obWriteHistory(character.id, visibleToolResults);
         if (receipts) llmMessages.push({ role: "system", content: receipts });
     }
 
