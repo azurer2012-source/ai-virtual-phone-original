@@ -53,4 +53,15 @@ assert.equal(engine.expand('{{statusRegionSection}}'), engine.statusRegionSectio
 assert.match(runtime.message().content, /好感度:88/);
 assert.equal(engine.expand('{{char}} {{user}}'), '角色 用户');
 const none = createChatRuntimeContext(true, true);assert.equal(none.message(), undefined);
+const offlineBase = { ...base, preset: { prompts: [prompt('main', '固定规则'), prompt('offline', '<chat_offline_format>{{timeContext}} 日程：{{当前日程}} 输出 <content> 与 <summary>。{{statusRegionSection}}</chat_offline_format>')] } };
+const offlineFirst = assemblePromptPayload({ ...offlineBase, separateRuntimeContext: true });
+const offlineNext = assemblePromptPayload({ ...offlineBase, separateRuntimeContext: true, timeContext: { ...base.timeContext, timeContext: '现在10:02' }, currentSchedule: '散步' });
+assert.deepEqual(offlineFirst.filter(m => m.role === 'system'), offlineNext.filter(m => m.role === 'system'));
+assert.match(offlineNext.at(-1).content, /现在10:02/);
+assert.match(offlineNext.at(-1).content, /散步/);
+assert.ok(offlineNext.some(m => m.role === 'system' && m.content.includes('输出 <content> 与 <summary>')));
+const offlineOff = assemblePromptPayload({ ...offlineBase, separateRuntimeContext: true, runtimeTimeEnabled: false });
+assert.ok(!JSON.stringify(offlineOff).includes('现在10:00'));
+assert.ok(assemblePromptPayload(offlineBase).some(m => m.role === 'system' && m.content.includes('现在10:00')));
 console.log('PASS: assembler preserves fixed system rules; runtime user tail carries latest state/time; independent time/status controls; disabled compatibility; nested and custom contracts.');
+
