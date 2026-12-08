@@ -956,7 +956,7 @@ export function ChatSettingsPanel({
                                 <ChatInfoIcon icon={Code} color={BINDING_ACCENTS.preset} />
                                 <span className="menu-label-group">
                                     <span className="menu-label">实时资料单独发送（试验）</span>
-                                    <span className="menu-desc">将预设中的时间、日程和当前状态放到本轮末尾；状态栏沿用下方开关。不保证缓存命中。</span>
+                                    <span className="menu-desc">线上、线下均生效：将预设中的时间、日程和当前状态放到本轮末尾；状态栏沿用下方开关。不保证缓存命中。</span>
                                 </span>
                             </button>
                             <div className="menu-right">
