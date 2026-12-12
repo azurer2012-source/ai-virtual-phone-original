@@ -1,5 +1,7 @@
 "use client";
 
+import { parseExcerpt } from "@/lib/reading-excerpt";
+import { ExcerptCard } from "@/components/reading/excerpt-panel";
 import { useState, useEffect, useCallback, useRef, useMemo, memo } from "react";
 import { findCustomStickerByName, resolveCustomStickerUrl } from "@/lib/custom-sticker-storage";
 import { isMediaStoreRef, loadMediaObjectUrl } from "@/lib/media-cache-storage";
@@ -127,7 +129,8 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
             if (msg.mediaType?.startsWith("plugin:")) {
                 return <PluginKindBubble msg={msg} kind={msg.mediaType.slice("plugin:".length)} />;
             }
-            const textBubble = <TextBubble content={displayContent ?? msg.content} onActionSelect={onActionSelect} defaultTranslationExpanded={defaultTranslationExpanded} />;
+            const excerpt = msg.readingExcerpt && msg.role === "user" && !msg.isRetracted ? parseExcerpt(displayContent ?? msg.content) : null;
+            const textBubble = excerpt ? <ExcerptCard data={excerpt}/> : <TextBubble content={displayContent ?? msg.content} onActionSelect={onActionSelect} defaultTranslationExpanded={defaultTranslationExpanded} />;
             return (
                 <>
                     {textBubble}

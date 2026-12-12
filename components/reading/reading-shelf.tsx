@@ -1,5 +1,7 @@
 "use client";
 
+import { ExcerptPanel } from "@/components/reading/excerpt-panel";
+import { BookOpen as ExcerptIcon } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { ChevronLeft, Palette, Settings } from "lucide-react";
 import { loadBooks, addBook, deleteBook, saveChapters, loadProgress, saveRawFile } from "@/lib/reading-storage";
@@ -103,6 +105,7 @@ export function ReadingShelf({ onOpenBook, onClose, appearance, backgroundUrl, o
     const [search, setSearch] = useState("");
     const [showAppearanceDialog, setShowAppearanceDialog] = useState(false);
     const [showInteractionDialog, setShowInteractionDialog] = useState(false);
+    const [showExcerpts, setShowExcerpts] = useState(false);
     const fileRef = useRef<HTMLInputElement>(null);
 
     const persistImportDiagnostic = (payload: ImportDiagnostic | null) => {
@@ -365,6 +368,8 @@ export function ReadingShelf({ onOpenBook, onClose, appearance, backgroundUrl, o
                         <ChevronLeft size={22} strokeWidth={2.5} />
                     </button>
                     <div className="reading-shelf-actions">
+                        {showExcerpts && <ExcerptPanel close={() => setShowExcerpts(false)}/>}
+                        <button type="button" aria-label="我的书摘" title="我的书摘" className="reading-shelf-action-btn" onClick={() => setShowExcerpts(true)}><ExcerptIcon size={17}/></button>
                         <button className="reading-shelf-action-btn" type="button" onClick={() => setShowInteractionDialog(true)} aria-label="阅读设置">
                             <Settings size={16} strokeWidth={1.7} />
                         </button>

@@ -1,4 +1,6 @@
 "use client";
+import type { Excerpt } from "@/lib/reading-excerpt";
+import { ExcerptPanel } from "@/components/reading/excerpt-panel";
 import { findRenderedText } from "@/lib/find-rendered-text";
 import { useOfflineObStatuses } from './offline-ob-badge';
 
@@ -56,7 +58,7 @@ import { useKeyboardDismissAutoSend } from "@/components/chat/use-keyboard-dismi
 import { cancelBailoutKey } from "@/lib/push-bailout-client";
 import { PENDING_REPLY_PREFIX } from "@/lib/friend-request-engine";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { AlertCircle, Blocks, Check, Trash2, User, ChevronLeft, ChevronRight, Clapperboard, Clock, Gift, Languages, Loader2, MoreHorizontal, X } from "lucide-react";
+import { AlertCircle, Blocks, BookOpen, Check, Trash2, User, ChevronLeft, ChevronRight, Clapperboard, Clock, Gift, Languages, Loader2, MoreHorizontal, X } from "lucide-react";
 import { setDebugChatState } from "@/lib/debug-store";
 import { SessionCustomCSS } from "@/components/ui/session-custom-css";
 import { setChatActive } from "@/lib/music-action-queue";
@@ -491,7 +493,7 @@ type PendingMessageJump = {
 };
 
 const TRANSIENT_MESSAGE_PREFIX = "ui-transient-";
-type RichModalKind = "photo" | "text_photo" | "red_packet" | "transfer" | "location" | "transfer_target" | "voice_msg" | "gift" | "system_instruction";
+type RichModalKind = "excerpt" | "photo" | "text_photo" | "red_packet" | "transfer" | "location" | "transfer_target" | "voice_msg" | "gift" | "system_instruction";
 type ChatTextInputHandle = {
     appendText: (text: string, options?: { focus?: boolean }) => void;
     clear: () => void;
@@ -733,6 +735,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
         { icon: <Gift size={22} strokeWidth={1.5} color="var(--c-text)" />, label: "礼物", onClick: () => onOpenRichModal("gift") },
         { icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" /><circle cx="12" cy="10" r="3" /></svg>, label: "位置", onClick: () => onOpenRichModal("location") },
         { icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /><line x1="8" y1="22" x2="16" y2="22" /></svg>, label: "语音条", onClick: () => onOpenRichModal("voice_msg") },
+        ...(!isGroup ? [{ icon: <BookOpen size={22} strokeWidth={1.5} color="var(--c-text)" />, label: "书摘", onClick: () => onOpenRichModal("excerpt") }] : []),
         ...customPlusActions.map(action => ({
             icon: action.appIconDataUrl
                 ? <span className="chat-plus-custom-app-icon" style={{ backgroundImage: `url(${action.appIconDataUrl})` }} aria-hidden="true" />
@@ -1161,6 +1164,33 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
 
     // Rich media input modals
     const [richModal, setRichModal] = useState<RichModalKind | null>(null);
+    const [webExcerpt, setWebExcerpt] = useState<Excerpt | undefined>();
+    const receiver = useRef<HTMLElement>(null);
+    useEffect(() => {
+        const el = receiver.current;
+        if (!el || session.isGroup || richModal || location.origin !== "http://127.0.0.1:3220") return;
+        const preview = (event: Event) => {
+            if (!el.getClientRects().length || document.querySelector("dialog[open]")) return;
+            try {
+                const raw = (event as CustomEvent).detail;
+                if (typeof raw !== "string" || raw.length > 30000) return;
+                const { title, author, chapter, quote } = JSON.parse(raw);
+                if (![title, author, chapter].every(v => typeof v === "string" && v.length <= 300)
+                    || typeof quote !== "string" || !quote.trim() || quote.length > 4000) return;
+                event.preventDefault();
+                el.removeEventListener("reading:preview", preview);
+                setWebExcerpt({ title, author, chapter, quote, note: "" });
+                setRichModal("excerpt");
+            } catch { return; }
+        };
+        el.dataset.excerptReceiver = "1";
+        el.addEventListener("reading:preview", preview);
+        return () => {
+            delete el.dataset.excerptReceiver;
+            el.removeEventListener("reading:preview", preview);
+        };
+    }, [session.id, session.isGroup, richModal]);
+
     const [transferTarget, setTransferTarget] = useState<Character | null>(null);
     // Media detail modal (red packet / transfer detail view)
     const [mediaDetailMsg, setMediaDetailMsg] = useState<ChatMessage | null>(null);
@@ -4008,7 +4038,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         return true;
     };
 
-    const handleSendText = (text: string, options?: { autoReply?: boolean }): boolean => {
+    const handleSendText = (text: string, options?: { autoReply?: boolean; excerpt?: (sent: boolean) => void }): boolean => {
         if (!ensureGroupSpeakPermission()) return false;
         if (isGenerating) {
             showChatToast("请先等待对方回复");
@@ -4039,6 +4069,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 sessionId: session.id,
                 role: "user",
                 content: currentText,
+                ...(options?.excerpt ? { readingExcerpt: true } : {}),
                 mediaType: diceOnly ? "dice" : isQuoting ? "quote" : undefined,
                 mediaData: diceOnly ? { diceFace } : isQuoting ? quoteData : undefined,
             });
@@ -4055,6 +4086,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             setPendingGenerate(true);
             // 按回复键发送：消息落库后立即触发模型回复（无论插件是否异步改写，
             // 都在消息真正写入后触发，避免回复基于旧上下文）
+            options?.excerpt?.(true);
             if (options?.autoReply) void triggerAIResponse();
         };
 
@@ -4067,9 +4099,13 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 isGroup: !!session.isGroup,
                 cancelled: false,
             }).then(payload => {
-                if (payload.cancelled) return;
+                if (payload.cancelled) return options?.excerpt?.(false);
                 const finalText = typeof payload.text === "string" ? payload.text.trim() : trimmed;
                 if (finalText) commitSendText(finalText);
+                else options?.excerpt?.(false);
+            }).catch(error => {
+                if (options?.excerpt) options.excerpt(false);
+                else throw error;
             });
         } else {
             commitSendText(trimmed);
@@ -5540,7 +5576,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             {/* 全屏特效层（表情雨/礼花），不拦截任何触摸操作 */}
             <ChatScreenEffectOverlay active={activeScreenEffect} onDone={() => setActiveScreenEffect(null)} />
             {/* Header */}
-            <header className="page-header chat-room-main-pane" data-ui="header">
+            <header ref={receiver} className="page-header chat-room-main-pane" data-ui="header">
                 <div className="page-header-safe-area" />
                 <div className="page-header-content">
                     <button className="page-back-btn" type="button" onClick={onBack} aria-label="返回">
@@ -6644,6 +6680,12 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     }}
                     onClose={() => { setRichModal(null); setTransferTarget(null); }}
                 />
+            )}
+            {richModal === "excerpt" && !session.isGroup && (
+                <ExcerptPanel initial={webExcerpt} characterId={session.contactId} close={() => { setWebExcerpt(undefined); setRichModal(null); }}
+                    send={(text, autoReply) => new Promise<boolean>(resolve => {
+                        if (quotingMessage || !handleSendText(text, { autoReply, excerpt: resolve })) resolve(false);
+                    })}/>
             )}
             {richModal === "location" && (
                 <LocationInputModal

@@ -1,4 +1,5 @@
 // lib/chat-storage.ts
+import { parseExcerpt } from "@/lib/reading-excerpt";
 
 import {
     chatDb,
@@ -89,6 +90,7 @@ export type NativeToolCallRecord = { id: string; name: string; args: Record<stri
 export type NativeToolResultRecord = { toolCallId: string; name: string; content: string };
 
 export type ChatMessage = {
+    readingExcerpt?: boolean;
     id: string;
     sessionId: string;
     role: ChatMessageRole;
@@ -321,6 +323,10 @@ export function isSystemInstructionMessage(msg: Pick<ChatMessage, "role" | "medi
 
 export function getChatMessagePreview(msg: ChatMessage): string {
     if (isReadingDiscussMessage(msg)) return "";
+    if (msg.readingExcerpt && !msg.isRetracted) {
+        const data = parseExcerpt(msg.content);
+        if (data) return !data.title ? "[书摘]" : "[书摘] 《" + data.title + "》";
+    }
 
     const userName = (() => { try { return resolveUserIdentity()?.name; } catch { return undefined; } })();
     const toYou = (text: string) => userName ? text.replace(new RegExp(userName, "g"), "你") : text;
@@ -1128,6 +1134,18 @@ export function reassignChatSessionMessages(fromSessionId: string, toSessionId: 
 }
 
 // ── CRUD for Messages ─────────────────────────
+// Scan once without sorting unrelated conversations or duplicating their contents.
+export function loadSharedExcerpts() {
+    const contacts = new Map(loadChatSessions().filter(s => !s.isGroup).map(s => [s.id, s.contactId]));
+    return _loadAllMessages().flatMap(msg => {
+        if (!msg.readingExcerpt || msg.isRetracted || msg.mediaType || msg.role !== "user") return [];
+        const contactId = contacts.get(msg.sessionId);
+        if (!contactId) return [];
+        const data = parseExcerpt(msg.content);
+        return data ? [{ id: msg.id, date: msg.createdAt, contactId, data }] : [];
+    });
+}
+
 export function loadChatMessages(sessionId: string, limit?: number): ChatMessage[] {
     const all = getSortedSessionMessages(sessionId);
     if (limit && limit < all.length) return all.slice(-limit);
