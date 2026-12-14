@@ -218,3 +218,21 @@ assert.match(mergedEvents("guard", 5).opusStatus, /已暂停/);
 resumeHistory();
 assert.match(mergedEvents("guard", 5).opusStatus, /首次建窗/);
 console.log("PASS merged A + sliding events, five turns, rollover, plugin, retry, pause and restore");
+
+// The follow-up uses a different tools array, while the main window advances and rolls over.
+for (const n of [5,7,9,11,13]) {
+    const m = make("plan-continuation", history(n), {offline:true});
+    const primary = buildProviderRequest(m.cfg, preset, m.raw, { stream:true, tools:[{ name: 'plan', description: 'plan', parameters: {type: 'object'} }] });
+    assert.equal(marks(primary).length, 2, primary.opusStatus);
+    if (n === 11) assert.match(primary.opusStatus, /批量换窗/);
+    if (n === 13) assert.match(primary.opusStatus, /起点及 B 保持/);
+    const follow = m.send([...m.raw,
+        {role:"assistant",content:"",toolCalls:[{id:"p",name:"plan",args:{}}]},
+        {role:"tool",toolCallId:"p",name:"plan",content:"done"}]);
+    assert.equal(follow.opusContinuation, true);
+    assert.match(follow.opusStatus, /工具后续.*工具或推理参数变化/);
+    assert.equal(marks(follow).length, 1);
+    assert.ok(!m.d.failed);
+    m.save();
+}
+console.log("PASS isolated tool fallback across consecutive rounds and rollover");

@@ -1,3 +1,4 @@
+import { OB_RETRY_MINUTES, guardObWrite, retryObWrites, enqueueObRetry } from "./ob-write-guard";
 import { recordMcpDiagnostic, classifyMcpResponse } from './mcp-diagnostics';
 import { isOmbreToolset } from './memory-tool-loading';
 import { recordObWrite } from './ob-write-history';
@@ -4170,42 +4171,19 @@ export async function completePendingMcpOAuthCallback(): Promise<{ completed: bo
 
 // ── MCP Tool Execution (with handshake) ───────
 
-const OB_RETRY_KEY = 'float-ob-write-retries-v1';
-const OB_RETRY_DELAY = 10 * 60 * 1000;
 const obWrites = new Set(['hold', 'grow', 'trace', 'plan', 'letter_write', 'letter_lock_update', 'anchor', 'release']);
-type ObRetry = { characterId?: string; id: string; serverId: string; name: string; args: Record<string, unknown>; due: number };
-
-function readObRetries(): ObRetry[] {
-    try { return JSON.parse(localStorage.getItem(OB_RETRY_KEY) || '[]'); } catch { return []; }
-}
-
-async function enqueueObRetry(serverId: string, name: string, args: Record<string, unknown>, characterId?: string): Promise<boolean> {
-    try {
-        return await navigator.locks.request(OB_RETRY_KEY, () => {
-            const pending = readObRetries();
-            if (pending.some(row => row.serverId === serverId && row.name === name && JSON.stringify(row.args) === JSON.stringify(args))) return true;
-            localStorage.setItem(OB_RETRY_KEY, JSON.stringify([...pending, { id: crypto.randomUUID(), characterId, serverId, name, args, due: Date.now() + OB_RETRY_DELAY }]));
-            return true;
-        });
-    } catch { return false; }
-}
 
 export function startObWriteRetries() {
+    let busy = false;
     const tick = () => {
-        if (document.visibilityState !== 'visible' || !navigator.locks || !readObRetries().some(row => row.due <= Date.now())) return;
-        void navigator.locks.request(OB_RETRY_KEY, { ifAvailable: true }, async lock => {
-            if (!lock) return;
-            for (const row of readObRetries()) {
-                if (row.due > Date.now() || document.visibilityState !== 'visible') break;
-                const server = loadMcpServers().find(item => item.id === row.serverId);
-                if (!server) continue;
-                localStorage.setItem(OB_RETRY_KEY, JSON.stringify(readObRetries().filter(item => item.id !== row.id)));
-                if (!server.enabled || !isOmbreToolset(server.discoveredTools || []) || !obWrites.has(row.name) || !server.discoveredTools?.some(tool => tool.name === row.name)) continue;
-                const result = await executeMcpTool(server, row.name, row.args, AbortSignal.timeout(60000), false, row.characterId).catch(() => null);
-                const success = !!result?.success && !/OB-E\d+/.test(result.data || '');
-                window.dispatchEvent(new CustomEvent('float-ob-retry-result', { detail: success ? 'OB写入重试成功' : 'OB写入重试未确认，请在OB核对。' }));
-            }
-        }).catch(() => {});
+        if (busy || document.visibilityState !== "visible" || !navigator.locks) return;
+        busy = true;
+        void retryObWrites(async row => {
+            const server = loadMcpServers().find(item => item.id === row.serverId);
+            if (!server?.enabled || !isOmbreToolset(server.discoveredTools || []) || !obWrites.has(row.name) ||
+                !server.discoveredTools?.some(tool => tool.name === row.name)) return null;
+            return sendMcpTool(server, row.name, row.args, AbortSignal.timeout(60000), false, row.characterId);
+        }).catch(() => {}).finally(() => { busy = false });
     };
     const timer = window.setInterval(tick, 15000);
     window.addEventListener('pageshow', tick);
@@ -4219,6 +4197,12 @@ export function startObWriteRetries() {
 }
 
 export async function executeMcpTool(server: McpServerConfig, toolName: string, args: Record<string, unknown>, signal?: AbortSignal, retryUnsentWrite = false, characterId?: string): Promise<ToolResult> {
+    const send = () => sendMcpTool(server, toolName, args, signal, retryUnsentWrite, characterId);
+    if (!obWrites.has(toolName) || !isOmbreToolset(server.discoveredTools || [])) return send();
+    return guardObWrite({ serverId: server.id, characterId, name: toolName, args }, send);
+}
+
+async function sendMcpTool(server: McpServerConfig, toolName: string, args: Record<string, unknown>, signal?: AbortSignal, retryUnsentWrite = false, characterId?: string): Promise<ToolResult> {
     const isOmbre = isOmbreToolset(server.discoveredTools || []);
     const obWrite = obWrites.has(toolName) && isOmbre;
     const isObDream = isOmbre && toolName === 'dream';
@@ -4231,8 +4215,8 @@ export async function executeMcpTool(server: McpServerConfig, toolName: string, 
         // Ensure initialized
         const init = await mcpInitialize(server, signal);
         if (!init.success) {
-            if (retryUnsentWrite && obWrite && !args.delete && !args.hard_delete && typeof navigator !== 'undefined' && navigator.locks && await enqueueObRetry(server.id, toolName, args, characterId)) {
-                const notice = 'OB写入尚未发出，10分钟后在Float前台重试一次。请等待，避免重复提交。';
+            if (retryUnsentWrite && obWrite && !args.delete && !args.hard_delete && typeof navigator !== 'undefined' && navigator.locks && enqueueObRetry({ serverId: server.id, name: toolName, args, characterId })) {
+                const notice = 'OB写入尚未发出，' + OB_RETRY_MINUTES + '分钟后在Float前台重试一次。请等待，避免重复提交。';
                 return { name: toolName, success: false, error: notice, userNotice: notice };
             }
             return { name: toolName, success: false, error: init.error || "MCP 初始化失败" };
@@ -4271,7 +4255,7 @@ export async function executeMcpTool(server: McpServerConfig, toolName: string, 
         }
 
         const outcome = await extractMcpToolResult(toolName, res.result, signal, isObDream);
-        if (obWrite && outcome.success && characterId) {
+        if (obWrite && outcome.success && characterId && !/OB-E\d+/.test(outcome.data || "")) {
             recordObWrite(characterId, server.id, toolName, args, outcome.data || outcome.userNotice);
         }
         return outcome;

@@ -42,6 +42,7 @@ export type LlmRequestPayload = {
     /** 需要经本站 /api/llm-proxy 服务端转发（OpenCode 网关未开放浏览器 CORS 时置 true） */
     serverProxy?: boolean;
     opusStatus?: string;
+    opusContinuation?: boolean;
     opusRound?: string;
 };
 
@@ -570,7 +571,12 @@ function buildOpenAICompatibleRequest(
     }
     const opus = config.opusRound && config.opusRoute && config.provider === "OpenRouter" && config.defaultModel === "anthropic/claude-opus-5.5";
     const status = opus ? configureOpus(config, body, messages) : "";
-    const draft = opus ? config.historyDraft?.() : undefined;
+    const main = opus ? config.historyDraft?.() : undefined;
+    // A tool continuation may omit tools or change the prompt. It may reuse the
+    // validated prefix, but its fallback must not invalidate the primary anchor.
+    const close = main ? messages.findIndex(m => m.marker?.includes("shortTermMemory-close")) : -1;
+    const continuation = !!main?.proposed && messages.slice(close + 1).some(m => m.role === "tool");
+    const draft = main && continuation ? { ...main, continuation: true } : main;
     if (draft?.alternative && draft.original) {
         const prepare = (list: LlmRequestMessage[]) => normalizeNativeToolMessageAdjacency(config.enableImageRecognition ? list : stripVisionParts(list));
         draft.alternative = prepare(draft.alternative);
@@ -578,7 +584,7 @@ function buildOpenAICompatibleRequest(
     }
     const opusStatus = draft ? applyWindow(draft, body, messages, status, encode) : status;
     return {
-        ...(opus ? { opusRound: config.opusRound, opusStatus } : {}),
+        ...(opus ? { opusRound: config.opusRound, opusStatus, opusContinuation: continuation } : {}),
         url: buildChatCompletionsUrl(baseUrl),
         headers: buildRequestHeaders(config, baseUrl),
         body,

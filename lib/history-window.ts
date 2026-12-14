@@ -7,7 +7,7 @@ export type WindowJob = { saved?: () => void };
 type Wire = { role: string; content: unknown; tool_calls?: unknown };
 type Draft = {
     key: string; version: string; mode: string; budget: number; growth: number; enabled: boolean;
-    blocked?: boolean; old?: Anchor; job: WindowJob; round: string; observe: boolean;
+    blocked?: boolean; continuation?: boolean; old?: Anchor; job: WindowJob; round: string; observe: boolean;
     start?: string; end?: string; ids?: string[]; size?: number; baseSize?: number;
     reason?: string; keep?: boolean; proposed?: Anchor; failed?: boolean;
     alternative?: LlmRequestMessage[]; original?: LlmRequestMessage[];
@@ -193,7 +193,7 @@ export function applyWindow(d: Draft, body: Record<string, unknown>, messages: L
     status: string, encode: (m: LlmRequestMessage) => Wire) {
     d.sent = undefined;
     const wire = body.messages as Wire[];
-    const label = d.mode + " · ";
+    const label = (d.continuation ? "工具后续 · " : "") + d.mode + " · ";
     const report = (why: string, used = false) => {
         const size = (used ? d.size : d.baseSize) ?? 0;
         const max = d.enabled ? d.budget + d.growth : d.budget;
@@ -277,7 +277,7 @@ export function applyWindow(d: Draft, body: Record<string, unknown>, messages: L
     d.sent = [...messages.slice(0, open), opening, ...mid, ...messages.slice(close)];
     wire.splice(open, close - open, encodedOpening, ...blocks);
     d.proposed ??= { start: d.start, end: d.end, digest, version: d.version, writes: d.keep ? (d.old?.writes ?? 0) : 0, round: d.round, at: Date.now() };
-    if (d.keep && d.old && Date.now() - d.old.at < 3600000 && !tracking.has(d.round)) {
+    if (!d.continuation && d.keep && d.old && Date.now() - d.old.at < 3600000 && !tracking.has(d.round)) {
         tracking.set(d.round, { key: d.key, state: d.proposed });
         if (tracking.size > 100) tracking.delete(tracking.keys().next().value!);
     }

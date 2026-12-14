@@ -1,3 +1,4 @@
+import { pendingObHistory, OB_HISTORY_LIMIT } from "./ob-write-guard";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 
 const KEY = "ai_phone_ob_write_history_v1";
@@ -18,6 +19,8 @@ function summarizeReceipt(tool: string, input: string, result: string): string {
     let args: Record<string, unknown> = {};
     try { args = JSON.parse(input); } catch { /* Older inputs may have been truncated. */ }
     const titles = [args.title, args.name];
+    if ((tool === "plan" || (tool === "hold" && !args.title)) && typeof args.content === "string")
+        titles.push(JSON.stringify(args.content.replace(/\s+/g, " ").slice(0, 140)));
     if (Array.isArray(args.items)) {
         for (const item of args.items) {
             if (item && typeof item === "object") titles.push(item.title, item.name);
@@ -51,9 +54,11 @@ export function recordObWrite(characterId: string, serverId: string, tool: strin
 }
 
 export function obWriteHistory(characterId: string, visibleToolResults: string[] = []): string {
-    const receipts = readReceipts().filter(row => row.characterId === characterId).slice(-6)
-        .filter(row => !(row.result.length >= 12 && visibleToolResults.some(text => text.includes(row.result))));
-    if (!receipts.length) return "";
-    return "OB 已成功操作记录（操作时间，非事件发生时间）：\n"
+    const receipts = readReceipts().filter(row => row.characterId === characterId)
+        .filter(row => !(row.result.length >= 12 && visibleToolResults.some(text => text.includes(row.result))))
+        .slice(-OB_HISTORY_LIMIT);
+    const pending = pendingObHistory(characterId);
+    if (!receipts.length) return pending;
+    return (pending ? pending + "\n" : "") + "OB 已成功操作记录（操作时间，非事件发生时间）：\n"
         + receipts.map(row => row.at + " | " + (row.summary || summarizeReceipt(row.tool, row.input, row.result))).join("\n");
 }

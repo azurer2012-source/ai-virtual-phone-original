@@ -1,5 +1,6 @@
 "use client";
 
+import { obReviews } from "@/lib/ob-write-guard";
 import { Component, useState, useEffect, useCallback, type CSSProperties, type ReactNode } from "react";
 import { Trash2, Zap, Clock, Users, Archive, AlertCircle, Search, Brain, FileText, MoreHorizontal, Plus, Edit3, X, Check, ChevronRight, Filter, type LucideIcon } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/modal";
@@ -176,6 +177,20 @@ function MemorySettingsSliderItem({
     );
 }
 
+function ObReviewList({ characters }: { characters: CharacterMemoryInfo[] }) {
+    const [rows, setRows] = useState<ReturnType<typeof obReviews>>([]);
+    useEffect(() => { setRows(obReviews().reverse()) }, []);
+    if (!rows.length) return null;
+    return <details className="px-3 py-3 text-sm">
+        <summary className="cursor-pointer font-medium">OB 重复写入核对（{rows.length}）</summary>
+        <p className="menu-desc mt-2">以下内容已拦截，未再次提交。仅显示本机最近 24 小时内的 20 条，供核对新增细节。</p>
+        {rows.map((r, i) => <div key={i} className="mt-3 break-words">
+            <div className="menu-desc">{characters.find(c => c.character.id === r.characterId)?.character.name || "角色"} · {r.name} · {new Date(r.at).toLocaleString()}</div>
+            <div>{r.reason}</div><p className="whitespace-pre-wrap select-text">{r.text}</p>
+        </div>)}
+    </details>;
+}
+
 function HistoryOptions({ config, save }: { config: MemoryConfig; save: (c: MemoryConfig) => void }) {
     const [reset, setReset] = useState(false);
     return <details className="px-3 py-3 text-sm">
@@ -199,7 +214,7 @@ function HistoryOptions({ config, save }: { config: MemoryConfig; save: (c: Memo
         <p className="menu-desc">后台记录中查看窗口、变化和分类长度。关闭历史缓存后仍可单独观察，保持原请求。</p>
         <button type="button" className="mt-2 underline" onClick={async () => {
             (await import("@/lib/history-window")).resumeHistory(); setReset(true);
-        }}>{reset ? "已清除暂停标记" : "恢复因连续重写暂停的窗口"}</button>
+        }}>{reset ? "已清除暂停标记" : "恢复因连续重写或校验失败暂停的窗口"}</button>
     </details>;
 }
 
@@ -1076,6 +1091,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         step={MEMORY_TOKEN_BUDGET_STEP.shortTermOfflineTokenBudget}
                         onChange={value => saveBudget("shortTermOfflineTokenBudget", value)}
                     />
+                    <ObReviewList characters={characters} />
                     <HistoryOptions config={config} save={next=>{setConfig(next); saveMemoryConfig(next);}} />
                     <MemorySettingsSliderItem
                         icon={Archive}

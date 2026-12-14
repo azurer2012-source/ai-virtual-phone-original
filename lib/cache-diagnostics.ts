@@ -118,7 +118,7 @@ export async function captureCacheResponse(id: string, response: Response, ticke
     finally { reader.releaseLock(); }
 }
 
-type OpusTicket = { round: string; status: string; time: number; id: string };
+type OpusTicket = { continuation?: boolean; round: string; status: string; time: number; id: string };
 type OpusEntry = OpusTicket & {
     outcome: string; generation?: string; provider?: string; model?: string;
     input?: number; output?: number; read?: number; write?: number; normal?: number;
@@ -147,7 +147,7 @@ export function recordOpus(ticket: OpusTicket, outcome: string, usage?: Record<s
     const details = usage?.prompt_tokens_details as Record<string, unknown> | undefined;
     const input = number(usage?.prompt_tokens), output = number(usage?.completion_tokens);
     const read = number(details?.cached_tokens), write = number(details?.cache_write_tokens);
-    if(outcome==="complete") observeWrite(ticket.round,write,read);
+    if (outcome === "complete" && !ticket.continuation) observeWrite(ticket.round,write,read);
     const thinking = number((usage?.completion_tokens_details as Record<string,unknown>)?.reasoning_tokens);
     const normal = input!=null && read!=null && write!=null && input>=read+write ? input-read-write : undefined;
     const rate = ticket.status.endsWith("1h") ? 8 : ticket.status.endsWith("5m") ? 5 : undefined;

@@ -19,7 +19,7 @@ export function fetchLlmPayload(
     const bodyText = JSON.stringify(payload.body);
     let diagnosticId: string | undefined;
     try { diagnosticId = captureCacheRequest(payload, options.diagnosticSessionId); } catch { /* Diagnostics must never interrupt a request. */ }
-    const ticket = payload.opusRound && payload.opusStatus ? { round: payload.opusRound, status: payload.opusStatus, time: Date.now(), id: crypto.randomUUID() } : undefined;
+    const ticket = payload.opusRound && payload.opusStatus ? { round: payload.opusRound, status: payload.opusStatus, continuation: payload.opusContinuation, time: Date.now(), id: crypto.randomUUID() } : undefined;
     const observe = (pending: Promise<Response>): Promise<Response> => pending.then(response => {
         if (diagnosticId || ticket) {
             try { void captureCacheResponse(diagnosticId || "", response.clone(), ticket).catch(() => undefined); } catch { /* No effect on delivery. */ }
