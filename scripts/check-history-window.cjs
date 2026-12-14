@@ -4,7 +4,7 @@ Module._resolveFilename = function(spec, ...args) { return original.call(this, s
 require.extensions['.ts'] = (m, p) => m._compile(ts.transpileModule(fs.readFileSync(p, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, p);
 const { assemblePromptPayload } = require('../lib/llm-prompt-assembler.ts');
 const { buildProviderRequest, toLlmRequestMessages } = require('../lib/llm-provider-adapter.ts');
-const { beginWindow, chooseStart, observeWrite, resumeHistory } = require('../lib/history-window.ts');
+const { beginWindow, chooseStart, observeWrite, resumeHistory, pausedWindows } = require('../lib/history-window.ts');
 global.fetch = () => { throw Error("No network in history tests") };
 global.localStorage = { getItem(k) { return this[k] ?? null }, setItem(k, v) { this[k] = v }, removeItem(k) { delete this[k] } };
 const preset = {
@@ -79,7 +79,8 @@ for (const n of [7, 9]) {
     const x = make("rewrite", history(n)); x.send(); x.save(); observeWrite(x.cfg.opusRound, 1500, 3000);
 }
 assert.match(make("rewrite", history(11)).send().opusStatus, /暂停/);
-resumeHistory(); round("rewrite", 11);
+assert.deepEqual([...pausedWindows().values()], ["rewrite"]);
+resumeHistory(); assert.equal(pausedWindows().size, 0); round("rewrite", 11);
 const bubbles = history(7);
 bubbles[2].role = "assistant";
 assert.equal(make("bubble", bubbles).start, 0);
@@ -215,7 +216,9 @@ assert.match(mergedEvents("guard", 2).opusStatus, /起点及 B 保持/);
 assert.match(mergedEvents("guard", 3, "edit").opusStatus, /起始块变化/);
 assert.match(mergedEvents("guard", 4, "plugin").opusStatus, /插件修改/);
 assert.match(mergedEvents("guard", 5).opusStatus, /已暂停/);
+assert.deepEqual([...pausedWindows().values()], ["validation"]);
 resumeHistory();
+assert.equal(pausedWindows().size, 0);
 assert.match(mergedEvents("guard", 5).opusStatus, /首次建窗/);
 console.log("PASS merged A + sliding events, five turns, rollover, plugin, retry, pause and restore");
 

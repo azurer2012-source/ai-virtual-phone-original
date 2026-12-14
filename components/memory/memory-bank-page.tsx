@@ -1,5 +1,6 @@
 "use client";
 
+import { HistoryPauseNotice } from "@/components/chat/history-pause-notice";
 import { obReviews } from "@/lib/ob-write-guard";
 import { Component, useState, useEffect, useCallback, type CSSProperties, type ReactNode } from "react";
 import { Trash2, Zap, Clock, Users, Archive, AlertCircle, Search, Brain, FileText, MoreHorizontal, Plus, Edit3, X, Check, ChevronRight, Filter, type LucideIcon } from "lucide-react";
@@ -192,30 +193,44 @@ function ObReviewList({ characters }: { characters: CharacterMemoryInfo[] }) {
 }
 
 function HistoryOptions({ config, save }: { config: MemoryConfig; save: (c: MemoryConfig) => void }) {
-    const [reset, setReset] = useState(false);
-    return <details className="px-3 py-3 text-sm">
-        <summary className="cursor-pointer font-medium">Claude 历史缓存优化</summary>
-        <p className="menu-desc mt-2">仅用于 OpenRouter 固定 Anthropic 的 Opus 私聊，需要 1 小时固定断点。首轮及换窗写入会增加费用。范围为本地估算，填 0 关闭对应模式。</p>
-        <div className="flex items-center justify-between gap-2 py-2">启用历史缓存 B
-            <Toggle checked={!!config.historyCache} onChange={historyCache => save({ ...config, historyCache })} />
-        </div>
-        {(["historyOnlineGrowth", "historyOfflineGrowth"] as const).map(key => {
-            const offline = key === "historyOfflineGrowth";
-            const h = offline ? config.shortTermOfflineTokenBudget ?? config.shortTermTokenBudget : config.shortTermTokenBudget;
-            const g = config[key] ?? (offline ? 2500 : 1500);
-            return <MemorySettingsSliderItem key={key} icon={Users} color={BINDING_ACCENTS.voice}
-                label={(offline ? "线下" : "线上") + "额外空间"} value={g} min={0} max={MEMORY_TOKEN_BUDGET_MAX} step={500}
-                desc={h > 0 && g > 0 ? "启用后 " + h + " – " + (h + g) : "沿用原滑窗"}
-                onChange={value => save({ ...config, [key]: value })} />;
-        })}
-        <div className="flex items-center justify-between gap-2 py-2">历史诊断（可单独观察）
-            <Toggle checked={!!config.historyObserve} onChange={historyObserve => save({ ...config, historyObserve })} />
-        </div>
-        <p className="menu-desc">后台记录中查看窗口、变化和分类长度。关闭历史缓存后仍可单独观察，保持原请求。</p>
-        <button type="button" className="mt-2 underline" onClick={async () => {
-            (await import("@/lib/history-window")).resumeHistory(); setReset(true);
-        }}>{reset ? "已清除暂停标记" : "恢复因连续重写或校验失败暂停的窗口"}</button>
-    </details>;
+    return <div className="menu-group">
+        <details className="group">
+            <summary className="menu-item list-none [&::-webkit-details-marker]:hidden">
+                <MemorySettingsIcon icon={Zap} color={BINDING_ACCENTS.voice} />
+                <span className="menu-label-group">
+                    <span className="menu-label">Claude 历史缓存优化</span>
+                    <span className="menu-desc">{config.historyCache ? "历史缓存 B 已开启" : "历史缓存 B 已关闭"} · 诊断{config.historyObserve ? "已开启" : "已关闭"}</span>
+                </span>
+                <ChevronRight size={18} className="menu-right shrink-0 transition-transform group-open:rotate-90" />
+            </summary>
+            <label className="menu-item">
+                <MemorySettingsIcon icon={Archive} color={BINDING_ACCENTS.memory} />
+                <span className="menu-label-group">
+                    <span className="menu-label">启用历史缓存 B</span>
+                    <span className="menu-desc">仅适用于 OpenRouter 固定 Anthropic 的 Opus 私聊。需开启 1 小时固定缓存，建窗和换窗会收取写入费。</span>
+                </span>
+                <Toggle checked={!!config.historyCache} onChange={historyCache => save({ ...config, historyCache })} />
+            </label>
+            {(["historyOnlineGrowth", "historyOfflineGrowth"] as const).map(key => {
+                const offline = key === "historyOfflineGrowth";
+                const h = offline ? config.shortTermOfflineTokenBudget ?? config.shortTermTokenBudget : config.shortTermTokenBudget;
+                const g = config[key] ?? (offline ? 2500 : 1500);
+                return <MemorySettingsSliderItem key={key} icon={Users} color={BINDING_ACCENTS.voice}
+                    label={(offline ? "线下" : "线上") + "额外空间"} value={g} min={0} max={MEMORY_TOKEN_BUDGET_MAX} step={500}
+                    desc={h > 0 && g > 0 ? "预计 " + h + " – " + (h + g) + "，设为 0 关闭" : "沿用原滑窗"}
+                    onChange={value => save({ ...config, [key]: value })} />;
+            })}
+            <label className="menu-item">
+                <MemorySettingsIcon icon={Search} color={BINDING_ACCENTS.embedding} />
+                <span className="menu-label-group">
+                    <span className="menu-label">历史诊断</span>
+                    <span className="menu-desc">在后台记录查看窗口变化和各类内容长度。可单独开启，不改变请求。</span>
+                </span>
+                <Toggle checked={!!config.historyObserve} onChange={historyObserve => save({ ...config, historyObserve })} />
+            </label>
+        </details>
+        <HistoryPauseNotice settings />
+    </div>;
 }
 
 function relativeTime(isoStr: string): string {
@@ -1091,8 +1106,6 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         step={MEMORY_TOKEN_BUDGET_STEP.shortTermOfflineTokenBudget}
                         onChange={value => saveBudget("shortTermOfflineTokenBudget", value)}
                     />
-                    <ObReviewList characters={characters} />
-                    <HistoryOptions config={config} save={next=>{setConfig(next); saveMemoryConfig(next);}} />
                     <MemorySettingsSliderItem
                         icon={Archive}
                         color={BINDING_ACCENTS.memory}
@@ -1116,6 +1129,10 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         onChange={value => saveBudget("coreMemoryTokenBudget", value)}
                     />
                 </div>
+
+                <p className="menu-group-desc mx-2">缓存与写入</p>
+                <HistoryOptions config={config} save={next => { setConfig(next); saveMemoryConfig(next); }} />
+                <ObReviewList characters={characters} />
 
                 {/* Summarization interval */}
                 <p className="menu-group-desc mx-2">自动总结间隔</p>

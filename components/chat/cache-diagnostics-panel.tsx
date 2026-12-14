@@ -1,5 +1,6 @@
 "use client";
 
+import { HistoryPauseNotice } from "./history-pause-notice";
 import { useEffect, useState } from "react";
 import { cacheDiagnosticsEvent, clearCacheDiagnostics, getCacheDiagnostics, getOpusLedger, clearOpusLedger, setCacheDiagnostics } from "@/lib/cache-diagnostics";
 
@@ -19,11 +20,14 @@ export function CacheDiagnosticsPanel() {
         link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
     return <section className="p-4 space-y-3" aria-label="缓存诊断">
+        <HistoryPauseNotice />
         {ledger.length > 0 && <section className="space-y-2 text-sm">
             <div className="flex justify-between"><strong>Opus 5.5 · 本页费用</strong><button type="button" onClick={clearOpusLedger}>清除统计</button></div>
             <p className="ts-12">最近 50 次请求，按生成轮次合并。刷新后清空。估算采用标准价，接口费用请在 OpenRouter Logs 核对。</p>
             {ledger.map(({round,entries,total})=><details key={round} className="ts-12">
-                <summary>{new Date(entries[0].time).toLocaleTimeString()} · {entries.length} 次请求 · {total==null?"费用不完整":"$"+total.toFixed(7)}</summary>
+                <summary>{new Date(entries[0].time).toLocaleTimeString()} · {entries.length} 次请求 · {total==null?"费用不完整":"$"+total.toFixed(7)}
+                    {entries.some(e => e.status.includes("已暂停")) && <span className="ui-status-tag ml-2" data-variant="warning">当轮 B 已暂停</span>}
+                </summary>
                 {entries.map(e=><div key={e.id} className="py-2 border-b border-current/10 break-all">
                     <p>{e.provider??"未知上游"} · {e.model??"模型未知"} · {e.status}</p>
                     <p>{e.generation??"无请求编号"} · {e.outcome==="complete"?"已完成":"不完整 · "+e.outcome}</p>

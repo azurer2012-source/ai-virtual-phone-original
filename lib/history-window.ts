@@ -41,14 +41,30 @@ function failures(key: string): number {
         return g && (g.count >= 2 || Date.now() - g.at < 3600000) ? g.count : 0;
     } catch { return 0 }
 }
-export function resumeHistory() {
-    for (const key of Object.keys(localStorage)) {
-        if (key.startsWith(guardPrefix) && failures(key.slice(guardPrefix.length)) >= 2) {
-            localStorage.removeItem(key.slice(guardPrefix.length));
-            localStorage.removeItem(key);
+export const pauseEvent = "float-history-pause-change";
+function notifyPause() {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event(pauseEvent));
+}
+export function pausedWindows() {
+    const paused = new Map<string, "validation" | "rewrite">();
+    try {
+        for (const key of Object.keys(localStorage)) {
+            if (key.startsWith(guardPrefix + prefix)) {
+                const anchor = key.slice(guardPrefix.length);
+                if (failures(anchor) >= 2) paused.set(anchor, "validation");
+            } else if (key.startsWith(prefix) && (read(key)?.writes ?? 0) >= 2) {
+                paused.set(key, "rewrite");
+            }
         }
-        if (key.startsWith(prefix) && (read(key)?.writes ?? 0) >= 2) localStorage.removeItem(key);
+    } catch { /* storage unavailable */ }
+    return paused;
+}
+export function resumeHistory() {
+    for (const key of pausedWindows().keys()) {
+        localStorage.removeItem(key);
+        localStorage.removeItem(guardPrefix + key);
     }
+    notifyPause();
 }
 export function beginWindow(job: WindowJob, scope: unknown[], version: unknown, mode: string,
     budget: number, growth: number, enabled: boolean, observe: boolean, round: string): Draft {
@@ -79,11 +95,13 @@ job, key, old, version: fingerprint([version, budget, growth]), mode, budget, gr
                 if (d.proposed && !d.failed) {
                     localStorage.setItem(key, JSON.stringify(d.proposed));
                     localStorage.removeItem(guardPrefix + key);
+                    if (d.proposed.writes >= 2) notifyPause();
                 } else if (d.failed) {
                     // Keep the last verified IDs and hashes for one retry, never replay saved text.
                     localStorage.setItem(guardPrefix + key, JSON.stringify({
                         count: failures(key) + 1, at: Date.now()
                     }));
+                    if (failures(key) >= 2) notifyPause();
                 }
             } catch { /* storage failure must not affect the saved chat */ }
         };
@@ -295,6 +313,6 @@ export function observeWrite(round: string, write?: number, readTokens?: number)
     const { key, state } = item;
     state.writes = write >= 1024 ? state.writes + 1 : 0;
     if (read(key)?.round === round) {
-        try { localStorage.setItem(key, JSON.stringify(state)) } catch { /* optional diagnostics */ }
+        try { localStorage.setItem(key, JSON.stringify(state)); if (state.writes >= 2) notifyPause() } catch { /* optional diagnostics */ }
     }
 }
