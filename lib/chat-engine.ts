@@ -349,7 +349,9 @@ export type DebugPromptRequestOptions = {
     debugSessionId?: string;
 };
 
+import { beginWindow, type WindowJob } from "./history-window";
 type ChatPromptBuildOptions = {
+    historyJob?: WindowJob;
     followUpCount?: number;
     followUpDelay?: number;
     timedWakeElapsedMinutes?: number;
@@ -1922,7 +1924,20 @@ export async function buildChatPromptMessages(
     const toolsEnabled = enabledTools.length > 0
         && (options?.forceEnableTools === true || presetIncludesToolsMacro(preset, resolvedAppId, effectiveAppTags));
     const usesNativeActions = Boolean(toolsEnabled && nativeToolProtocolForConfig(config));
+    const chatConfig: ApiConfig = resolvedAppId === "chat" && !session.isGroup && !promptProfile && config.opusRoute
+        && config.provider === "OpenRouter" && config.defaultModel === "anthropic/claude-opus-5.5"
+        ? { ...config, opusRound: crypto.randomUUID() } : config;
+    const h = isOfflineMode ? memConfig.shortTermOfflineTokenBudget ?? memConfig.shortTermTokenBudget : memConfig.shortTermTokenBudget;
+    const g = isOfflineMode ? memConfig.historyOfflineGrowth ?? 2500 : memConfig.historyOnlineGrowth ?? 1500;
+    const active = !!memConfig.historyCache && g > 0 && h > 0 && (config.opusTTL ?? "1h") === "1h";
+    const draft = chatConfig.opusRound && options?.historyJob && (active || memConfig.historyObserve)
+        ? beginWindow(options.historyJob, [userIdentity?.id, character.id, session.id, isOfflineMode, config.id, config.defaultModel],
+            [preset?.id, preset?.updatedAt, preset?.opusOnlineEnd, preset?.opusOfflineEnd, config.opusEffort],
+            isOfflineMode ? "线下" : "线上", h, g, active, !!memConfig.historyObserve, chatConfig.opusRound) : undefined;
+    if (draft) chatConfig.historyDraft = () => draft;
+    let alternate: ReturnType<typeof prepareShortTermContext> | undefined;
     const { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(character.id, resolvedAppId, {
+        draft, alternative: value => { alternate = value; },
         history: historyForPrompt,
         offlineMode: isOfflineMode,
         includeDirectChatEntries: isOfflineMode,
@@ -1975,7 +1990,7 @@ export async function buildChatPromptMessages(
         )
         : "";
 
-    const llmMessages = assemblePromptPayload({
+    const assembly:Parameters<typeof assemblePromptPayload>[0] = {
         character,
         history: promptHistory,
         preset,
@@ -2019,7 +2034,31 @@ export async function buildChatPromptMessages(
         offlineBilingualInstruction,
         offlineSummaryTag: preset?.story_summary_tag?.trim() || "summary",
         nativeToolHistory: usesNativeActions,
-    });
+    };
+    const llmMessages = assemblePromptPayload(assembly);
+    if (draft && alternate) {
+        try {
+            const extra = applyVisionImagePromptLimit(alternate.truncatedHistory.map(m => ({ ...m })), session.visionImagePromptLimit);
+            if (config.enableImageRecognition) {
+                const prepared = new Map(promptHistory.map(m => [m.id, m]));
+                for (const m of extra) {
+                    const cached = prepared.get(m.id);
+                    if (cached && cached.mediaUrl === m.mediaUrl && cached.mediaData === m.mediaData) continue;
+                    if (cached && cached.mediaType === m.mediaType && cached.mediaUrl !== undefined && m.mediaUrl !== undefined) {
+                        m.mediaUrl = cached.mediaUrl;
+                    } else await prepareVisionPromptImageMessage(m);
+                }
+            }
+            draft.original = toLlmRequestMessages(llmMessages);
+            draft.alternative = toLlmRequestMessages(assemblePromptPayload({
+...assembly, history: extra,
+                recentBlocks: alternate.recentBlocks, unifiedRecentItems: alternate.unifiedRecentItems
+}));
+        } catch {
+            draft.failed = true;
+            draft.reason = "扩展历史组装失败";
+        }
+    }
     if (promptProfile?.output === "plain_text") {
         llmMessages.push({
             role: "system",
@@ -2040,9 +2079,7 @@ export async function buildChatPromptMessages(
         if (receipts) llmMessages.push({ role: "system", content: receipts });
     }
 
-    const chatConfig = resolvedAppId === "chat" && !session.isGroup && !promptProfile && config.opusRoute
-        && config.provider === "OpenRouter" && config.defaultModel === "anthropic/claude-opus-5.5"
-        ? { ...config, opusRound: crypto.randomUUID() } : config;
+
     return { llmMessages, character, config: chatConfig, preset, regexes, userIdentity, toolsEnabled };
 }
 
@@ -2095,7 +2132,7 @@ export type OfflineChatCompletionResult = ParsedOfflineResponse & {
 export async function generateOfflineChatCompletion(
     session: ChatSession,
     history: ChatMessage[],
-    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void; onToolNotice?: (notice: string) => void },
+    options?: { historyJob?: WindowJob; signal?: AbortSignal; onStreamDelta?: (delta: string) => void; onToolNotice?: (notice: string) => void },
 ): Promise<OfflineChatCompletionResult> {
     const { llmMessages, character, config, preset, regexes, userIdentity } = await buildChatPromptMessages(
         session,
@@ -2103,6 +2140,7 @@ export async function generateOfflineChatCompletion(
         {
             appTags: ["chat", "offline"],
             excludeOfflineSessionId: session.id,
+            historyJob: options?.historyJob,
         },
     );
     const summaryTag = preset?.story_summary_tag?.trim() || "summary";
@@ -2237,7 +2275,7 @@ export async function generateOfflineChatCompletion(
         ];
         throwIfAborted(options?.signal);
         // 补提请求不带 onReasoning：避免用补提请求的思维链覆盖主请求已累积的完整思维链
-        const retryRaw = stripPresetTexts(await sendLLMRequest(config, preset, retryMessages, regexes, meta, { ...requestOptions, onReasoning: undefined }), preset);
+        const retryRaw = stripPresetTexts(await sendLLMRequest({ ...config, historyDraft: undefined }, preset, retryMessages, regexes, meta, { ...requestOptions, onReasoning: undefined }), preset);
         const retried = parseOfflineResponse(retryRaw, summaryTag);
         if (retried.summary.trim()) {
             parsed = { ...parsed, summary: retried.summary.trim() };
@@ -2444,7 +2482,7 @@ async function generateNativeChatCompletion(
                             style: "native",
                             resultMarker,
                             imageMarker,
-                            request: buildProviderRequest(config, preset, snapshotMessages),
+                            request: buildProviderRequest({ ...config, historyDraft: undefined }, preset, snapshotMessages),
                             session,
                             character,
                             userName: userIdentity?.name,
@@ -2711,7 +2749,7 @@ async function generateChatCompletionCore(
                 characterName: character.name,
                 userName: userIdentity?.name,
                 regexes,
-                request: buildProviderRequest(config, preset, toLlmRequestMessages(bailoutMessages)),
+                request: buildProviderRequest({ ...config, historyDraft: undefined }, preset, toLlmRequestMessages(bailoutMessages)),
                 replyAfter: replyAfterMessage
                     ? { localMessageId: replyAfterMessage.id, createdAt: replyAfterMessage.createdAt }
                     : undefined,
@@ -2913,7 +2951,7 @@ async function generateChatCompletionCore(
                             style: "text",
                             resultMarker,
                             imageMarker,
-                            request: buildProviderRequest(config, preset, toLlmRequestMessages(snapshotMessages)),
+                            request: buildProviderRequest({ ...config, historyDraft: undefined }, preset, toLlmRequestMessages(snapshotMessages)),
                             session,
                             character,
                             userName: userIdentity?.name,

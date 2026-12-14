@@ -106,7 +106,7 @@ export function toLlmRequestMessages(messages: LLMMessage[]): LlmRequestMessage[
                 content: typeof message.content === "string" ? message.content : textFromContent(message.content),
                 name: message.name || "",
                 toolCallId: message.toolCallId || "",
-                marker: message._debugMeta?.marker,
+                marker: message._debugMeta?.marker ?? (message as { marker?: string }).marker,
             };
         }
         const role = message.role;
@@ -115,7 +115,7 @@ export function toLlmRequestMessages(messages: LLMMessage[]): LlmRequestMessage[
             return {
                 role,
                 content: typeof message.content === "string" ? message.content : textFromContent(message.content),
-                marker: message._debugMeta?.marker,
+                marker: message._debugMeta?.marker ?? (message as { marker?: string }).marker,
                 reasoning: message.reasoning,
                 openRouterReasoningDetails: message.openRouterReasoningDetails,
                 toolCalls: message.toolCalls,
@@ -125,7 +125,7 @@ export function toLlmRequestMessages(messages: LLMMessage[]): LlmRequestMessage[
             role,
             content: message.content,
             ...(end ? { opusEnd: end } : {}),
-            marker: message._debugMeta?.marker,
+            marker: message._debugMeta?.marker ?? (message as { marker?: string }).marker,
         } as LlmRequestMessage;
     });
 }
@@ -483,6 +483,7 @@ function geminiContentFromParts(content: string | LLMContentPart[]): unknown[] {
     });
 }
 
+import {applyWindow} from "./history-window";
 function configureOpus(config: ApiConfig, body: Record<string, unknown>, messages: LlmRequestMessage[]): string {
     const wire = body.messages as { role: string; content: unknown }[];
     if (wire.at(-1)?.role === "assistant") throw new Error("Opus 5.5 不支持助手预填，请关闭末尾的 assistant 预填条目");
@@ -512,40 +513,41 @@ function buildOpenAICompatibleRequest(
     options: ProviderRequestOptions,
 ): LlmRequestPayload {
     const sanitizeToolSchemaEnums = shouldStringifyToolSchemaEnums(config, baseUrl);
+    const encode = (message: LlmRequestMessage) => {
+        if (message.role === "tool") {
+            return {
+                role: "tool",
+                tool_call_id: message.toolCallId,
+                content: message.content,
+            };
+        }
+        if (message.role === "assistant" && message.toolCalls?.length) {
+            const assistantMessage: Record<string, unknown> & { role: string; content: unknown } = {
+                role: "assistant",
+                content: message.content || null,
+                tool_calls: message.toolCalls.map((call) => ({
+                    id: call.id,
+                    type: "function",
+                    ...(call.thoughtSignature ? { extra_content: { google: { thought_signature: call.thoughtSignature } } } : {}),
+                    function: {
+                        name: call.name,
+                        arguments: JSON.stringify(call.args),
+                    },
+                })),
+            };
+            if (message.reasoning && shouldEchoReasoningContent(config)) {
+                assistantMessage.reasoning_content = message.reasoning;
+            }
+            if (config.provider === "OpenRouter" && message.openRouterReasoningDetails?.length) {
+                assistantMessage.reasoning_details = message.openRouterReasoningDetails;
+            }
+            return assistantMessage;
+        }
+        return { role: message.role, content: openAIContent(message.content) };
+    };
     const body: Record<string, unknown> = {
         model: config.defaultModel,
-        messages: messages.map((message) => {
-            if (message.role === "tool") {
-                return {
-                    role: "tool",
-                    tool_call_id: message.toolCallId,
-                    content: message.content,
-                };
-            }
-            if (message.role === "assistant" && message.toolCalls?.length) {
-                const assistantMessage: Record<string, unknown> = {
-                    role: "assistant",
-                    content: message.content || null,
-                    tool_calls: message.toolCalls.map((call) => ({
-                        id: call.id,
-                        type: "function",
-                        ...(call.thoughtSignature ? { extra_content: { google: { thought_signature: call.thoughtSignature } } } : {}),
-                        function: {
-                            name: call.name,
-                            arguments: JSON.stringify(call.args),
-                        },
-                    })),
-                };
-                if (message.reasoning && shouldEchoReasoningContent(config)) {
-                    assistantMessage.reasoning_content = message.reasoning;
-                }
-                if (config.provider === "OpenRouter" && message.openRouterReasoningDetails?.length) {
-                    assistantMessage.reasoning_details = message.openRouterReasoningDetails;
-                }
-                return assistantMessage;
-            }
-            return { role: message.role, content: openAIContent(message.content) };
-        }),
+        messages: messages.map(encode),
         ...buildSamplingBody(preset),
     };
     if (
@@ -566,14 +568,22 @@ function buildOpenAICompatibleRequest(
             },
         }));
     }
+    const opus = config.opusRound && config.opusRoute && config.provider === "OpenRouter" && config.defaultModel === "anthropic/claude-opus-5.5";
+    const status = opus ? configureOpus(config, body, messages) : "";
+    const draft = opus ? config.historyDraft?.() : undefined;
+    if (draft?.alternative && draft.original) {
+        const prepare = (list: LlmRequestMessage[]) => normalizeNativeToolMessageAdjacency(config.enableImageRecognition ? list : stripVisionParts(list));
+        draft.alternative = prepare(draft.alternative);
+        draft.original = prepare(draft.original);
+    }
+    const opusStatus = draft ? applyWindow(draft, body, messages, status, encode) : status;
     return {
-        ...(config.opusRound && config.opusRoute && config.provider === "OpenRouter" && config.defaultModel === "anthropic/claude-opus-5.5"
-            ? { opusRound: config.opusRound, opusStatus: configureOpus(config, body, messages) } : {}),
+        ...(opus ? { opusRound: config.opusRound, opusStatus } : {}),
         url: buildChatCompletionsUrl(baseUrl),
         headers: buildRequestHeaders(config, baseUrl),
         body,
         providerKind: "openai-compatible",
-        messagesForLog: messages.map(messageForLog),
+        messagesForLog: (draft?.sent??messages).map(messageForLog),
     };
 }
 

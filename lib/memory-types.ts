@@ -17,6 +17,10 @@ export type MemoryEntry = {
 };
 
 export type MemoryConfig = {
+    historyCache?: boolean;
+    historyOnlineGrowth?: number;
+    historyOfflineGrowth?: number;
+    historyObserve?: boolean;
     autoSummarizeEnabled: boolean;          // whether auto-summarization runs after N events
     autoBuildCoreEnabled: boolean;          // whether core memories rebuild after long-term summarization
     vectorRecallEnabled: boolean;           // whether vector embedding recall is used for memory retrieval

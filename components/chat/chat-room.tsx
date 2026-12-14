@@ -3370,11 +3370,13 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 await processGroupParts(results, setMessages, generationGuard, roundReasoning, { instantReveal: isSessionStreamingEnabled(session, true) });
             } else {
                 let capturedReasoning: string | undefined;
+                const historyJob: import("@/lib/history-window").WindowJob = {};
                 const cr = await generateChatCompletion(
                     session,
                     history,
                     {
                         appTags: theaterMode ? ["chat"] : ["chat", "text"],
+                        historyJob,
                         signal: generationRun.controller.signal,
                     },
                     {
@@ -3402,6 +3404,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 );
                 if (!isCurrentGeneration()) return;
                 const result = await splitAndSaveAIMessages(flattenCompletionResult(cr), { ...generationGuard, reasoningText: capturedReasoning, instantReveal: isSessionStreamingEnabled(session, true) });
+                if(isCurrentGeneration()) historyJob.saved?.();
                 if (!isCurrentGeneration()) return;
                 scheduleFollowUp(session.id, 0, result.stateValues);
                 handleCallTrigger(result.triggerCall);
@@ -3850,8 +3853,10 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 // 每轮 LLM 调用的思维链，onReasoning 先于该轮 onTextPart 触发
                 let pendingReasoning: string | undefined;
 
+                const historyJob: import("@/lib/history-window").WindowJob = {};
                 const result = await generateChatCompletion(session, latestMessages, {
                     appTags: theaterMode ? ["chat"] : ["chat", "text"],
+                    historyJob,
                     signal: generationRun.controller.signal,
                 }, {
                     onReasoning: (t) => { pendingReasoning = t; },
@@ -3939,6 +3944,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 if (!isCurrentGeneration()) return;
 
                 if (lastSendResult) {
+                    historyJob.saved?.();
                     scheduleFollowUp(session.id, 0, lastSendResult.stateValues);
                     const isHidden = !mountedRef.current || !isChatRoomElementVisible(wrapperRef.current);
                     if (isHidden && lastSendResult.triggerCall) {
@@ -4270,6 +4276,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
 
         void (async () => {
             try {
+                const historyJob: import("@/lib/history-window").WindowJob = {};
                 const history = buildOfflinePromptHistory(offlineTurns, currentText);
                 const onOfflineDelta = (delta: string) => {
                     if (!isCurrentOfflineRun()) return;
@@ -4296,6 +4303,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 const result = session.isGroup
                     ? await generateGroupOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta })
                     : await generateOfflineChatCompletion(session, history, {
+                        historyJob,
                         signal: offlineRun.controller.signal,
                         onStreamDelta: onOfflineDelta,
                         onToolNotice: (text) => {
@@ -4317,6 +4325,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     thinkingText: result.thinking,
                     thinkingTag: result.thinkingTag,
                 });
+                historyJob.saved?.();
                 setOfflineTurns(prev => [...prev, saved]);
             } catch (error: any) {
                 if (!isCurrentOfflineRun() || isAbortLikeError(error)) return;
@@ -4427,6 +4436,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const isCurrentOfflineRun = () => isOfflineGenerationRunActive(session.id, offlineRunId);
 
         try {
+            const historyJob: import("@/lib/history-window").WindowJob = {};
             const history = buildOfflinePromptHistory(baseTurns, retryInput);
             const onOfflineDelta = (delta: string) => {
                 if (!isCurrentOfflineRun()) return;
@@ -4453,6 +4463,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             const result = session.isGroup
                 ? await generateGroupOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta })
                 : await generateOfflineChatCompletion(session, history, {
+                    historyJob,
                     signal: offlineRun.controller.signal,
                     onStreamDelta: onOfflineDelta,
                     onToolNotice: (text) => {
@@ -4474,6 +4485,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 thinkingText: result.thinking,
                 thinkingTag: result.thinkingTag,
             });
+            historyJob.saved?.();
             setOfflineTurns([...baseTurns, saved]);
         } catch (error: any) {
             if (!isCurrentOfflineRun() || isAbortLikeError(error)) return;

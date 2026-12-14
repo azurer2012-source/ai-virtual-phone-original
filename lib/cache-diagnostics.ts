@@ -1,3 +1,4 @@
+import { observeWrite } from "./history-window";
 import type { LlmRequestPayload } from "./llm-provider-adapter";
 
 export type CacheSnapshot = {
@@ -146,6 +147,7 @@ export function recordOpus(ticket: OpusTicket, outcome: string, usage?: Record<s
     const details = usage?.prompt_tokens_details as Record<string, unknown> | undefined;
     const input = number(usage?.prompt_tokens), output = number(usage?.completion_tokens);
     const read = number(details?.cached_tokens), write = number(details?.cache_write_tokens);
+    if(outcome==="complete") observeWrite(ticket.round,write,read);
     const thinking = number((usage?.completion_tokens_details as Record<string,unknown>)?.reasoning_tokens);
     const normal = input!=null && read!=null && write!=null && input>=read+write ? input-read-write : undefined;
     const rate = ticket.status.endsWith("1h") ? 8 : ticket.status.endsWith("5m") ? 5 : undefined;

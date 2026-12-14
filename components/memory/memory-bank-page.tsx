@@ -176,6 +176,33 @@ function MemorySettingsSliderItem({
     );
 }
 
+function HistoryOptions({ config, save }: { config: MemoryConfig; save: (c: MemoryConfig) => void }) {
+    const [reset, setReset] = useState(false);
+    return <details className="px-3 py-3 text-sm">
+        <summary className="cursor-pointer font-medium">Claude 历史缓存优化</summary>
+        <p className="menu-desc mt-2">仅用于 OpenRouter 固定 Anthropic 的 Opus 私聊，需要 1 小时固定断点。首轮及换窗写入会增加费用。范围为本地估算，填 0 关闭对应模式。</p>
+        <div className="flex items-center justify-between gap-2 py-2">启用历史缓存 B
+            <Toggle checked={!!config.historyCache} onChange={historyCache => save({ ...config, historyCache })} />
+        </div>
+        {(["historyOnlineGrowth", "historyOfflineGrowth"] as const).map(key => {
+            const offline = key === "historyOfflineGrowth";
+            const h = offline ? config.shortTermOfflineTokenBudget ?? config.shortTermTokenBudget : config.shortTermTokenBudget;
+            const g = config[key] ?? (offline ? 2500 : 1500);
+            return <MemorySettingsSliderItem key={key} icon={Users} color={BINDING_ACCENTS.voice}
+                label={(offline ? "线下" : "线上") + "额外空间"} value={g} min={0} max={MEMORY_TOKEN_BUDGET_MAX} step={500}
+                desc={h > 0 && g > 0 ? "启用后 " + h + " – " + (h + g) : "沿用原滑窗"}
+                onChange={value => save({ ...config, [key]: value })} />;
+        })}
+        <div className="flex items-center justify-between gap-2 py-2">历史诊断（可单独观察）
+            <Toggle checked={!!config.historyObserve} onChange={historyObserve => save({ ...config, historyObserve })} />
+        </div>
+        <p className="menu-desc">后台记录中查看窗口、变化和分类长度。关闭历史缓存后仍可单独观察，保持原请求。</p>
+        <button type="button" className="mt-2 underline" onClick={async () => {
+            (await import("@/lib/history-window")).resumeHistory(); setReset(true);
+        }}>{reset ? "已清除暂停标记" : "恢复因连续重写暂停的窗口"}</button>
+    </details>;
+}
+
 function relativeTime(isoStr: string): string {
     const diff = Date.now() - new Date(isoStr).getTime();
     const mins = Math.floor(diff / 60000);
@@ -1049,6 +1076,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         step={MEMORY_TOKEN_BUDGET_STEP.shortTermOfflineTokenBudget}
                         onChange={value => saveBudget("shortTermOfflineTokenBudget", value)}
                     />
+                    <HistoryOptions config={config} save={next=>{setConfig(next); saveMemoryConfig(next);}} />
                     <MemorySettingsSliderItem
                         icon={Archive}
                         color={BINDING_ACCENTS.memory}

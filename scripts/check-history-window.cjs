@@ -1,0 +1,163 @@
+const ts = require('typescript'), fs = require('fs'), assert = require('node:assert/strict'), Module = require('module');
+const original = Module._resolveFilename;
+Module._resolveFilename = function(spec, ...args) { return original.call(this, spec.startsWith('@/') ? process.cwd() + '/' + spec.slice(2) : spec, ...args) };
+require.extensions['.ts'] = (m, p) => m._compile(ts.transpileModule(fs.readFileSync(p, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, p);
+const { assemblePromptPayload } = require('../lib/llm-prompt-assembler.ts');
+const { buildProviderRequest, toLlmRequestMessages } = require('../lib/llm-provider-adapter.ts');
+const { beginWindow, chooseStart, observeWrite, resumeHistory } = require('../lib/history-window.ts');
+global.fetch = () => { throw Error("No network in history tests") };
+global.localStorage = { getItem(k) { return this[k] ?? null }, setItem(k, v) { this[k] = v }, removeItem(k) { delete this[k] } };
+const preset = {
+opusOnlineEnd: "a", opusOfflineEnd: "a", prompts: [
+        { identifier: "a", name: "a", enabled: true, role: "system", content: "fixed" },
+        { identifier: "shortTermMemory", marker: true, enabled: true, name: "shortTermMemory", role: "system", content: "" }
+    ]
+};
+let seq = 0;
+const history = n => Array.from({ length: n }, (_, i) => ({ id: 'h' + i, role: i % 2 ? 'assistant' : 'user', content: "item" + i, createdAt: "2026-12-14T11:00:00.000Z" }));
+function prepare(h, offline = false, events = false) {
+    const items = h.map((_, historyIndex) => ({ kind: "history", historyIndex, timestamp: h[historyIndex].createdAt }));
+    if (events) items.splice(2, 0, { kind: "event", text: "event", sourceTag: "recent_chat", timestamp: h[0].createdAt });
+    const llm = assemblePromptPayload({
+preset, history: h, character: { name: "Actor", id: "c" }, regexes: [], worldBooks: [],
+        appTags: offline ? ["chat", "offline"] : ["chat"], timeAware: true, unifiedRecentItems: items, nativeToolHistory: true
+});
+    return toLlmRequestMessages(llm);
+}
+function make(scope, h, opts = {}) {
+    const job = {}, round = "r" + ++seq;
+    const d = beginWindow(job, [scope, !!opts.offline], 1, "测试", 5, 4, !opts.observe, true, round);
+    const cfg = {
+provider: "OpenRouter", defaultModel: "anthropic/claude-opus-5.5", apiKey: "test", opusRoute: true, opusRound: round,
+        enableNativeTools: true, historyDraft: () => d
+};
+    const pool = h.map((m, msgIdx) => ({ tokens: 1, kind: "history", msgIdx }));
+    const base = Math.max(0, h.length - 5), start = chooseStart(d, pool, h, base);
+    const raw = prepare(h.slice(base), opts.offline, opts.events);
+    if (start !== base) { d.alternative = prepare(h.slice(start), opts.offline, opts.events); d.original = structuredClone(raw) }
+    const send = (messages = raw, config = cfg) => buildProviderRequest(config, preset, messages, { stream: true });
+    const plain = () => send(raw, { ...cfg, historyDraft: undefined });
+    return { d, cfg, send, plain, raw, save: () => job.saved?.(), start };
+}
+const marks = req => req.body.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(p => p.cache_control).map(p => p.text) : []);
+function round(scope, n, o = {}) {
+    const m = make(scope, history(n), o), r = m.send();
+    assert.equal(marks(r).length, 2, r.opusStatus);
+    assert.equal(r.body.messages.some(m => m.marker), false);
+    assert.deepEqual(m.send().body, r.body);
+    m.save(); m.save();
+    return [m.start, marks(r)[1].slice(-5)];
+}
+for (const [n, start] of [[5, 0], [7, 0], [9, 0], [11, 6], [13, 6], [15, 6], [17, 12]]) {
+    const result = round("cycle", n);
+    assert.equal(result[0], start);
+    assert.equal(result[1], ("item" + (start + 3)).slice(-5));
+    if (n === 5) round("cycle", 5, { offline: true });
+}
+let m = make("cycle", history(19));
+assert.deepEqual(m.send(m.raw.map(({ opusEnd, ...x }) => x)).body.messages.length, m.raw.length);
+assert.equal(marks(m.send()).length, 1);
+for (const scope of ["edit", "delete", "plugin", "event", "tools"]) {
+    round(scope, 5);
+    let h = history(7);
+    if (scope === "edit") h[0].content = "changed";
+    if (scope === "delete") h[0].id = "other";
+    const m = make(scope, h, { events: scope === "event" });
+    if (scope === "plugin") m.raw[0].content = "plugin";
+    if (scope === "tools") m.cfg.opusEffort = "low";
+    assert.deepEqual(m.send().body, m.plain().body, scope);
+}
+const observe = make("obs", history(7), { observe: true });
+assert.deepEqual(observe.send().body, observe.plain().body);
+let prev = make("parallel", history(5)), next = make("parallel", history(7));
+prev.send(); next.send(); next.save(); prev.save();
+assert.equal(make("parallel", history(9)).start, 2);
+const lost = make("cancel", history(5)); lost.send();
+assert.equal(make("cancel", history(7)).start, 2);
+round("rewrite", 5);
+for (const n of [7, 9]) {
+    const x = make("rewrite", history(n)); x.send(); x.save(); observeWrite(x.cfg.opusRound, 1500, 3000);
+}
+assert.match(make("rewrite", history(11)).send().opusStatus, /暂停/);
+resumeHistory(); round("rewrite", 11);
+const bubbles = history(7);
+bubbles[2].role = "assistant";
+assert.equal(make("bubble", bubbles).start, 0);
+const tool = make("tool", history(5));
+const twice = tool.send([...tool.raw, { role: "assistant", content: "", toolCalls: [{ id: "x", name: "hold", args: {}, thoughtSignature: "google" }], openRouterReasoningDetails: [{ type: "reasoning.text", signature: "test" }] }, { role: "tool", name: "hold", toolCallId: "x", content: "ok" }]);
+assert.deepEqual(marks(twice), marks(tool.send()));
+assert.equal(twice.body.messages.at(-2).reasoning_details[0].signature, "test");
+assert.equal(twice.body.messages.at(-2).tool_calls[0].extra_content.google.thought_signature, "google");
+assert.equal(twice.body.messages.at(-1).tool_call_id, "x");
+assert.equal(JSON.stringify(localStorage).includes("item"), false);
+console.log("PASS windows, real assembler, A/B, boundary, switch, retry, edit, cancel, pause, tools");
+for (const [turns, expired] of [[1, false], [6, false], [6, true]]) {
+    const baseline = turns * 13000 * 4;
+    let b = 0;
+    for (let i = 0; i < turns; i++)b += 13000 * (!i || expired ? 8 : .2) + 600 * i * 4;
+    console.log({ turns, expired, baseline: baseline / 1e6, window: b / 1e6 });
+    assert.equal(b < baseline, turns === 6 && !expired);
+}
+const mem = require('../lib/memory-storage.ts');
+const { prepareShortTermContext } = require('../lib/short-term-assembler.ts');
+mem.loadMemoryConfig = () => ({ shortTermTokenBudget: 30, shortTermOfflineTokenBudget: 42 });
+for (const offline of [false, true]) {
+    const limit = offline ? 42 : 30;
+    for (const n of [5, 7, 9]) {
+        const job = {};
+        const h = history(n);
+        const d = beginWindow(job, ["real", offline], 1, "test", limit, 24, true, true, "test" + ++seq);
+        let alt;
+        const base = prepareShortTermContext("c", "chat", { history: h, draft: d, offlineMode: offline, alternative: v => alt = v });
+        assert.equal(base.truncatedHistory.length, Math.min(limit / 6, n));
+        assert.equal((alt ?? base).truncatedHistory.length, n);
+        const render = x => toLlmRequestMessages(assemblePromptPayload({
+...x, preset, history: x.truncatedHistory,
+            character: { name: "Actor", id: "c" }, regexes: [], worldBooks: [], appTags: offline ? ["chat", "offline"] : ["chat"]
+}));
+        const msgs = render(base);
+        if (alt) { d.alternative = render(alt); d.original = structuredClone(msgs) }
+        const r = buildProviderRequest({
+provider: "OpenRouter", defaultModel: "anthropic/claude-opus-5.5", apiKey: "test",
+            opusRoute: true, opusRound: d.round, historyDraft: () => d
+}, preset, msgs, {});
+        assert.equal(marks(r).length, 2, r.opusStatus);
+        assert.ok(marks(r)[1].endsWith("item3"));
+        job.saved();
+    }
+}
+console.log("PASS timeline budgets + assembler + final body");
+// Boundary cases from the on-device samples. All IDs and texts are synthetic.
+const base = make("clock", history(5), {offline:true});
+const anchored = marks(base.send());
+base.save();
+const tomorrow = history(7);
+tomorrow[4].createdAt="2026-12-15T11:01:00.000Z";
+const shifted=make("clock", tomorrow, {offline:true});
+assert.deepEqual(marks(shifted.send()),anchored);
+const exact = make("clock", history(7), {offline:true});
+const cfg5={...exact.cfg,opusTTL:"5m"};
+assert.deepEqual(exact.send(exact.raw,cfg5).body,exact.send(exact.raw,{...cfg5,historyDraft:undefined}).body);
+for (const role of ["tool","assistant"]){
+ const rows=history(5);
+ if(role==="tool")Object.assign(rows[1],{role,nativeToolResult:{toolCallId:'missing',name:"hold",content:"fake"}});
+ else rows[1].nativeToolCalls=[{id:"not-finished",name:"hold",args:{}}];
+ assert.equal(marks(make("orphan-"+role,rows).send()).length,1);
+}
+const replay=history(5);
+Object.assign(replay[1],{content:"",nativeToolCalls:[{id:"h",name:"hold",args:{},thoughtSignature:"fake"}],
+ nativeToolOpenRouterReasoningDetails:[{type:"reasoning.text",signature:"synthetic"}]});
+Object.assign(replay[2],{role:"tool",nativeToolResult:{name:"hold",toolCallId:"h",content:"returned"}});
+const toolRound=make("replay",replay);
+const re=toolRound.send();
+assert.equal(marks(re).length,2);
+assert.equal(re.body.messages.find(m=>m.role==="tool").content,"returned");
+assert.equal(re.body.messages.find(m=>m.tool_calls).reasoning_details[0].signature,"synthetic");
+const events=make("stable-event",history(5),{events:true});
+const initial=events.send();
+events.save();
+const following=make("stable-event",history(7),{events:true});
+assert.deepEqual(marks(initial),marks(following.send()));
+const otherModel={...following.cfg,defaultModel:"anthropic/claude-sonnet-4.5"};
+assert.deepEqual(following.send(following.raw,otherModel).body,following.send(following.raw,{...otherModel,historyDraft:undefined}).body);
+console.log("PASS cross-day, 5m, orphan tools, metadata, events and isolation");

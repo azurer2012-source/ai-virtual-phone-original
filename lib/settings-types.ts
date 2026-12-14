@@ -147,6 +147,7 @@ export type RegexConfig = SettingItemMeta & {
 export type ApiConfig = {
     /** Internal grouping key, assigned only to a single chat request chain. */
     opusRound?: string;
+    historyDraft?: () => import("./history-window").HistoryDraft;
     opusRoute?: boolean;
     opusTTL?: "off" | "5m" | "1h";
     opusEffort?: "low" | "medium" | "high" | "xhigh" | "max";

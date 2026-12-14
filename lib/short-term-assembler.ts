@@ -1,3 +1,4 @@
+import { chooseStart, type HistoryDraft } from "./history-window";
 // lib/short-term-assembler.ts
 // Reads native app data (chat messages, moments posts/comments) and provides
 // a unified timeline. Replaces the old ShortTermEvent IndexedDB approach.
@@ -922,6 +923,8 @@ export function prepareShortTermContext(
     characterId: string,
     appId: string,
     options?: {
+        draft?: HistoryDraft;
+        alternative?: (value: ReturnType<typeof prepareShortTermContext>) => void;
         userName?: string;
         history?: ChatMessage[];
         excludeGroupSessionId?: string;
@@ -1088,7 +1091,7 @@ export function prepareShortTermContext(
 
     // ── Unified truncation: merge entries + history by timestamp, truncate from oldest ──
     type PoolItem =
-        | { kind: "entry"; timestamp: string; tokens: number; entryId: string; sourceTag: string }
+        | { kind: "entry"; timestamp: string; tokens: number; entryId: string; sourceTag: string; length:number }
         | { kind: "history"; timestamp: string; tokens: number; msgIdx: number };
 
     const pool: PoolItem[] = [];
@@ -1096,7 +1099,7 @@ export function prepareShortTermContext(
     for (const r of raw) {
         for (const e of r.entries) {
             entryMeta.set(e.id, { entry: e, sourceTag: r.tag });
-            pool.push({ kind: "entry", timestamp: e.timestamp, tokens: estimateTokens(e.content) + 4, entryId: e.id, sourceTag: r.tag });
+            pool.push({ kind: "entry", timestamp: e.timestamp, tokens: estimateTokens(e.content) + 4, entryId: e.id, sourceTag: r.tag, length:e.content.length });
         }
     }
     for (let i = 0; i < history.length; i++) {
@@ -1116,64 +1119,72 @@ export function prepareShortTermContext(
         }
     }
 
-    // Determine survivors
-    const survivingEntryIds = new Set<string>();
-    const survivingMsgIndices = new Set<number>();
-    for (let i = startIdx; i < pool.length; i++) {
-        const p = pool[i];
-        if (p.kind === "entry") survivingEntryIds.add(p.entryId);
-        else survivingMsgIndices.add(p.msgIdx);
-    }
-
-    // Build truncated history (preserve original order)
-    const truncatedHistoryWithOrigIdx = history
-        .map((msg, idx) => ({ msg, idx }))
-        .filter(item => survivingMsgIndices.has(item.idx));
-    const truncatedHistory = truncatedHistoryWithOrigIdx.map(item => item.msg);
-    const historyIndexMap = new Map<number, number>();
-    truncatedHistoryWithOrigIdx.forEach((item, idx) => {
-        historyIndexMap.set(item.idx, idx);
-    });
-
-    // Build recentBlocks from surviving entries
-    const recentBlocks: RecentBlock[] = [];
-    for (const r of raw) {
-        const surviving = r.entries.filter(e => survivingEntryIds.has(e.id));
-        if (surviving.length === 0) continue;
-        recentBlocks.push({ tag: r.tag, content: surviving.map(e => e.content).join("\n\n") });
-    }
-
-    // History-style apps use an empty wrapper block around the real history turns.
-    if (wrapsCurrentHistory && truncatedHistory.length > 0) {
-        recentBlocks.push({ tag: currentTag, content: "" });
-    }
-
-    const unifiedRecentItems: UnifiedRecentItem[] = [];
-    for (let i = startIdx; i < pool.length; i++) {
-        const item = pool[i];
-        if (item.kind === "entry") {
-            const meta = entryMeta.get(item.entryId);
-            if (!meta) continue;
-            unifiedRecentItems.push({
-                kind: "event",
-                timestamp: item.timestamp,
-                sourceApp: meta.entry.sourceApp,
-                sourceTag: meta.sourceTag,
-                text: meta.entry.content,
-            });
-            continue;
+    const buildSlice = (startIdx: number) => {
+        // Determine survivors
+        const survivingEntryIds = new Set<string>();
+        const survivingMsgIndices = new Set<number>();
+        for (let i = startIdx; i < pool.length; i++) {
+            const p = pool[i];
+            if (p.kind === "entry") survivingEntryIds.add(p.entryId);
+            else survivingMsgIndices.add(p.msgIdx);
         }
 
-        const historyIndex = historyIndexMap.get(item.msgIdx);
-        if (historyIndex === undefined) continue;
-        unifiedRecentItems.push({
-            kind: "history",
-            timestamp: item.timestamp,
-            historyIndex,
+        // Build truncated history (preserve original order)
+        const truncatedHistoryWithOrigIdx = history
+            .map((msg, idx) => ({ msg, idx }))
+            .filter(item => survivingMsgIndices.has(item.idx));
+        const truncatedHistory = truncatedHistoryWithOrigIdx.map(item => item.msg);
+        const historyIndexMap = new Map<number, number>();
+        truncatedHistoryWithOrigIdx.forEach((item, idx) => {
+            historyIndexMap.set(item.idx, idx);
         });
-    }
 
-    return { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems };
+        // Build recentBlocks from surviving entries
+        const recentBlocks: RecentBlock[] = [];
+        for (const r of raw) {
+            const surviving = r.entries.filter(e => survivingEntryIds.has(e.id));
+            if (surviving.length === 0) continue;
+            recentBlocks.push({ tag: r.tag, content: surviving.map(e => e.content).join("\n\n") });
+        }
+
+        // History-style apps use an empty wrapper block around the real history turns.
+        if (wrapsCurrentHistory && truncatedHistory.length > 0) {
+            recentBlocks.push({ tag: currentTag, content: "" });
+        }
+
+        const unifiedRecentItems: UnifiedRecentItem[] = [];
+        for (let i = startIdx; i < pool.length; i++) {
+            const item = pool[i];
+            if (item.kind === "entry") {
+                const meta = entryMeta.get(item.entryId);
+                if (!meta) continue;
+                unifiedRecentItems.push({
+                    kind: "event",
+                    timestamp: item.timestamp,
+                    sourceApp: meta.entry.sourceApp,
+                    sourceTag: meta.sourceTag,
+                    text: meta.entry.content,
+                });
+                continue;
+            }
+
+            const historyIndex = historyIndexMap.get(item.msgIdx);
+            if (historyIndex === undefined) continue;
+            unifiedRecentItems.push({
+                kind: "history",
+                timestamp: item.timestamp,
+                historyIndex,
+            });
+        }
+
+        return { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems };
+    };
+    const baseline = buildSlice(startIdx);
+    if (options?.draft) {
+        const selected = chooseStart(options.draft, pool, history, startIdx);
+        if (selected !== startIdx && options.draft.end) options.alternative?.(buildSlice(selected));
+    }
+    return baseline;
 }
 
 function buildNativeTimelineKey(entry: NativeTimelineEntry): string {
