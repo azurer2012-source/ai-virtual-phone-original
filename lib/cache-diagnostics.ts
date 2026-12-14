@@ -14,6 +14,11 @@ function notify() { if (typeof window !== "undefined") window.dispatchEvent(new 
 export function setCacheDiagnostics(enabledValue: boolean) { enabled = enabledValue; if (!enabled) snapshots = []; notify(); }
 export function clearCacheDiagnostics() { snapshots = []; notify(); }
 const serialize = (value: unknown) => JSON.stringify(value) ?? "";
+function messageText(content: unknown): string {
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    return content.map(part => typeof part?.text === "string" ? part.text : "").join("");
+}
 export function compareCacheRequests(previous: CacheSnapshot, current: CacheSnapshot): string {
     const before = previous.body;
     const after = current.body;
@@ -26,14 +31,14 @@ export function compareCacheRequests(previous: CacheSnapshot, current: CacheSnap
     let same = 0;
     for (let i = 0; i < Math.max(before.messages.length, after.messages.length); i++) {
         const a = before.messages[i], b = after.messages[i];
-        if (serialize(a) === serialize(b)) { same += typeof a?.content === "string" ? a.content.length : 0; continue; }
+        if (serialize(a) === serialize(b)) { same += messageText(a?.content).length; continue; }
         const label = current.markers[i] || previous.markers[i] || "无来源标记";
         if (!a || !b) return `${notes}前 ${i} 条消息一致，共 ${same} 个正文字符；第 ${i + 1} 条${a ? "被移除" : "为新增消息"}（${label}）。`;
-        const aText = typeof a.content === "string" ? a.content : serialize(a.content);
-        const bText = typeof b.content === "string" ? b.content : serialize(b.content);
+        const aText = messageText(a.content);
+        const bText = messageText(b.content);
         let offset = 0;
         if (a.role === b.role) while (offset < Math.min(aText.length, bText.length) && aText[offset] === bText[offset]) offset++;
-        return `${notes}首处消息差异：第 ${i + 1} 条，${a.role} → ${b.role}（${label}）。此前一致的完整消息正文共 ${same} 字符，本条正文相同前缀 ${offset} 字符。\n上次：${aText.slice(Math.max(0, offset - 60), offset + 140)}\n本次：${bText.slice(Math.max(0, offset - 60), offset + 140)}\n若正文相同，差异来自工具调用等消息字段。`;
+        return `${notes}首处消息差异：第 ${i + 1} 条，${a.role} → ${b.role}（${label}）。此前一致的完整消息正文共 ${same} 字符，本条正文相同前缀 ${offset} 字符。\n上次：${aText.slice(Math.max(0, offset - 60), offset + 140) || "（无文字正文）"}\n本次：${bText.slice(Math.max(0, offset - 60), offset + 140) || "（无文字正文）"}\n若正文相同，差异来自工具调用等消息字段。`;
     }
     return `${notes}全部消息一致，共 ${same} 个正文字符。`;
 }

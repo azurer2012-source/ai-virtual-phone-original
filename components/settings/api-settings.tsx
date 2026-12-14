@@ -328,13 +328,13 @@ export function ApiSettings() {
 
                                         {config.provider === "OpenRouter" && config.defaultModel === "anthropic/claude-opus-5.5" && (
                                             <section className="flex flex-col gap-3 rounded-xl border border-current/10 p-3 text-sm">
-                                                <label><input type="checkbox" checked={!!config.opusRoute} onChange={e=>updateConfig(config.id,{opusRoute:e.target.checked})}/> 私聊固定 Anthropic · Standard</label>
+                                                <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3"><span className="menu-label">私聊固定 Anthropic · Standard</span><span className="ui-mini-toggle"><input className="ui-mini-toggle-track" type="checkbox" checked={!!config.opusRoute} onChange={e=>updateConfig(config.id,{opusRoute:e.target.checked})}/><span className="ui-mini-toggle-thumb" /></span></label>
                                                 {config.opusRoute && <>
                                                     <p className="menu-desc">线上、线下私聊仅使用 Anthropic。上游不可用时不切换。请在预设条目中选择固定前缀终点。</p>
-                                                    <label>固定前缀缓存　<select className="bg-transparent" value={config.opusTTL??"1h"} onChange={e=>updateConfig(config.id,{opusTTL:e.target.value as ApiConfig["opusTTL"]})}>
+                                                    <label className="flex flex-wrap items-center justify-between gap-2"><span>固定前缀缓存</span><select className="ui-select" style={{width:"8rem", maxWidth:"100%", minHeight:40}} value={config.opusTTL??"1h"} onChange={e=>updateConfig(config.id,{opusTTL:e.target.value as ApiConfig["opusTTL"]})}>
                                                         <option value="off">关闭</option><option value="5m">5 分钟</option><option value="1h">1 小时</option>
                                                     </select></label>
-                                                    <label>思考强度　<select className="bg-transparent" value={config.opusEffort??"medium"} onChange={e=>updateConfig(config.id,{opusEffort:e.target.value as ApiConfig["opusEffort"]})}>
+                                                    <label className="flex flex-wrap items-center justify-between gap-2"><span>思考强度</span><select className="ui-select" style={{width:"8rem", maxWidth:"100%", minHeight:40}} value={config.opusEffort??"medium"} onChange={e=>updateConfig(config.id,{opusEffort:e.target.value as ApiConfig["opusEffort"]})}>
                                                         {["low","medium","high","xhigh","max"].map(v=><option key={v}>{v}</option>)}
                                                     </select></label>
                                                     <p className="menu-desc">写入 1 小时缓存按普通输入的 2 倍计价。可在个人资料的缓存诊断查看本页用量。</p>

@@ -1144,6 +1144,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const [editingOfflineContent, setEditingOfflineContent] = useState("");
     const [regexRevision, setRegexRevision] = useState(0);
     // Whether there are unsent user messages waiting for AI generation
+    const [desktopSendSequence, markDesktopSend] = useState(0);
     const [pendingGenerate, setPendingGenerate] = useState(false);
     const [chatToast, setChatToast] = useState<string | null>(null);
     const chatToastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -3988,6 +3989,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     useKeyboardDismissAutoSend(wrapperRef, {
         active: !offlineMode && !isMultiSelectMode,
         pending: pendingGenerate,
+        desktopSendSequence,
         generating: isGenerating,
         panelOpen: showEmojiPanel || showStickerPanel || showPlusMenu,
         sessionId: session.id,
@@ -4088,6 +4090,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             // 都在消息真正写入后触发，避免回复基于旧上下文）
             options?.excerpt?.(true);
             if (options?.autoReply) void triggerAIResponse();
+            else markDesktopSend(n => n + 1);
         };
 
         // 聊天插件织入点 user.beforeSend：无插件时走原同步路径，
@@ -4968,7 +4971,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         });
     };
 
-    const favoriteSnapshot = (m: ChatMessage): FavoriteMessage => ({ id: m.id, role: m.role, content: m.content, createdAt: m.createdAt, mediaType: m.mediaType, mediaData: m.mediaData, mediaUrl: m.mediaUrl, senderName: m.role === "user" ? (userIdentity?.name || "你") : (m.senderName || character?.name || "对方") });
+    const favoriteSnapshot = (m: ChatMessage): FavoriteMessage => ({ id: m.id, transcriptExpanded: m.mediaType === "audio" && voiceTextIds.has(m.id), role: m.role, content: m.content, createdAt: m.createdAt, mediaType: m.mediaType, mediaData: m.mediaData, mediaUrl: m.mediaUrl, senderName: m.role === "user" ? (userIdentity?.name || "你") : (m.senderName || character?.name || "对方") });
     const offlineFavoriteSnapshot = (turn: ChatOfflineTurn, role: OfflineActionTarget["role"]): FavoriteMessage => ({ id: `${turn.id}:${role}`, role, content: role === "user" ? getOfflineDisplayText(turn).userContent : getOfflineDisplayText(turn).assistantContent, createdAt: turn.createdAt, senderName: role === "user" ? (userIdentity?.name || "你") : (session.isGroup ? session.groupName || "群聊" : character?.name || "对方") });
     const saveFavorite = async (messages: FavoriteMessage[], mode: "online" | "offline") => {
         try {
@@ -6247,7 +6250,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                             </div>
                             {/* Voice message: text transcription bubble */}
                             {renderMsg.mediaType === "audio" && voiceTextIds.has(msg.id) && renderMsg.mediaData?.label && (
-                                <div className={`chat-msg-wrapper`} data-role={uiRole(msg)} style={{ marginTop: -12 }}>
+                                <div className={`chat-msg-wrapper`} data-role={uiRole(msg)} data-chat-share-id={selectableStoredId} style={{ marginTop: -12 }}>
                                     {msg.role !== "user" && <div className="w-[40px] shrink-0" />}
                                     <div className="voice-msg-text-bubble">
                                         <BilingualTextBlock

@@ -4,7 +4,7 @@ import type { FavoriteMessage } from "@/lib/chat-favorites";
 import { FavoriteContent } from "./favorite-content";
 
 export function FavoriteAudio({ message }: { message: FavoriteMessage }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(!!message.transcriptExpanded);
   const text = message.mediaData?.label?.trim() || message.mediaData?.synthesizedFromText?.trim()
     || (/^\[(audio|语音)\]$/i.test(message.content.trim()) ? "" : message.content.trim());
   return <div style={{ margin: "10px 0" }}>

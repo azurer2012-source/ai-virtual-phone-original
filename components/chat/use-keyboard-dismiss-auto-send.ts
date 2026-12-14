@@ -38,6 +38,7 @@ interface KeyboardDismissAutoSendOptions {
     active: boolean;
     /** 确实发过东西、还没被回复 */
     pending: boolean;
+    desktopSendSequence: number;
     /** 正在生成 */
     generating: boolean;
     /** 表情/贴纸/加号面板开着 */
@@ -118,6 +119,19 @@ export function useKeyboardDismissAutoSend(
         const n = getKeyboardAutoSendDebounceMs(optionsRef.current.sessionId);
         waitTimerRef.current = window.setTimeout(fire, Math.max(0, n));
     }, [cancelWait, fire]);
+
+    // Physical keyboards have no viewport collapse. Arm only after a successful send.
+    const lastSend = useRef(options.desktopSendSequence);
+    useEffect(() => {
+        if (lastSend.current === options.desktopSendSequence) return;
+        lastSend.current = options.desktopSendSequence;
+        if (window.matchMedia("(hover: hover) and (pointer: fine)").matches) scheduleWait(true);
+    }, [options.desktopSendSequence, scheduleWait]);
+
+    useEffect(() => {
+        if (!options.active || options.generating) cancelWait();
+        return cancelWait;
+    }, [options.sessionId, options.active, options.generating, cancelWait]);
 
     // 面板「开 → 关」等价于收起键盘；面板打开则取消等待。
     const prevPanelOpenRef = useRef(false);

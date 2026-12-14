@@ -5,7 +5,7 @@ import { isMediaStoreRef, loadMediaBlob } from "./media-cache-storage";
 export const CHAT_FAVORITES_KEY = "ai_phone_chat_favorites_v1";
 export const CHAT_FAVORITES_UPDATED = "chat-favorites-updated";
 registerKvMigration(CHAT_FAVORITES_KEY);
-export type FavoriteMessage = Pick<ChatMessage, "id" | "role" | "content" | "createdAt" | "mediaType" | "mediaData" | "mediaUrl"> & { senderName: string };
+export type FavoriteMessage = Pick<ChatMessage, "id" | "role" | "content" | "createdAt" | "mediaType" | "mediaData" | "mediaUrl"> & { senderName: string; transcriptExpanded?: boolean };
 export type ChatFavorite = { id: string; createdAt: string; sessionId: string; folderId?: string; title: string; mode: "online" | "offline"; messages: FavoriteMessage[] };
 
 export function groupChatFavorites(items: ChatFavorite[], legacyFolder: (sessionId: string) => string | undefined) {

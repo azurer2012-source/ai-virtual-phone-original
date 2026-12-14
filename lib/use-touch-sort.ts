@@ -330,5 +330,47 @@ export function useTouchSort(
 
     const onTouchEnd = useCallback(() => finishDrag(), [finishDrag]);
 
-    return { containerRef, onTouchStart, onTouchMove, onTouchEnd };
+    // Only the handle captures mouse input. Touch and row swipes keep their own gestures.
+    const mouseId = useRef<number | null>(null);
+    useEffect(() => {
+        const abort = () => {
+            if (mouseId.current === null) return;
+            mouseId.current = null;
+            cleanup();
+        };
+        window.addEventListener("blur", abort);
+        return () => { window.removeEventListener("blur", abort); abort(); };
+    }, [cleanup]);
+    const mouseHandle = (index: number) => ({
+        onPointerDown(e: React.PointerEvent) {
+            if (e.pointerType !== "mouse" || e.button !== 0 || dragRef.current.active) return;
+            e.preventDefault();
+            e.stopPropagation();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            mouseId.current = e.pointerId;
+            const d = dragRef.current;
+            d.startX = e.clientX;
+            d.startY = d.latestY = e.clientY;
+            d.index = d.currentIndex = index;
+            beginDrag(index);
+        },
+        onPointerMove(e: React.PointerEvent) {
+            if (mouseId.current !== e.pointerId) return;
+            e.stopPropagation();
+            dragRef.current.latestY = e.clientY;
+            applyDragPosition(e.clientY);
+        },
+        onPointerUp(e: React.PointerEvent) {
+            if (mouseId.current !== e.pointerId) return;
+            e.stopPropagation();
+            mouseId.current = null;
+            finishDrag();
+        },
+        onLostPointerCapture(e: React.PointerEvent) {
+            if (mouseId.current !== e.pointerId) return;
+            mouseId.current = null;
+            cleanup();
+        },
+    });
+    return { containerRef, onTouchStart, onTouchMove, onTouchEnd, mouseHandle };
 }

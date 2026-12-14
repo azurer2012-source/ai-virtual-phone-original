@@ -817,7 +817,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
         ));
     }, [actionableSelectedIds, promptRenderItems, selectMode]);
 
-    const { containerRef: promptListRef, onTouchStart: onPromptTouchStart, onTouchMove: onPromptTouchMove, onTouchEnd: onPromptTouchEnd } = useTouchSort(
+    const { containerRef: promptListRef, mouseHandle, onTouchStart: onPromptTouchStart, onTouchMove: onPromptTouchMove, onTouchEnd: onPromptTouchEnd } = useTouchSort(
         handlePromptReorder,
         400,
         getPromptDragIndices,
@@ -1683,7 +1683,7 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                         }}
                                                         className="flex justify-between items-start gap-2 cursor-pointer"
                                                     >
-                                                        <div className="flex gap-3 flex-1 min-w-0 items-start" style={{ cursor: isEditing ? "default" : "grab" }}>
+                                                        <div className="flex gap-3 flex-1 min-w-0 items-start">
                                                             {selectMode ? (
                                                                 <div
                                                                     className="mt-[2px] flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2"
@@ -1703,7 +1703,11 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                             <div className="flex flex-col gap-1 flex-1">
                                                                 <div className="flex items-center gap-[6px]">
                                                                     {/* Drag Handle shown subtly */}
-                                                                    <GripVertical size={14} className="text-[var(--c-text)]" style={{ opacity: isEditing ? 0 : 0.5 }} />
+                                                                    {!isEditing && <span {...mouseHandle(_flatIndex)} title="按住拖动排序"
+                                                                        onClick={e => e.stopPropagation()}
+                                                                        className="-m-1.5 inline-flex shrink-0 cursor-grab select-none p-1.5 opacity-50 hover:opacity-100 active:cursor-grabbing">
+                                                                        <GripVertical size={14} />
+                                                                    </span>}
                                                                     <span className="menu-label ts-15 font-semibold break-all">
                                                                         {prompt.name || "未命名提示词"}
                                                                     </span>
@@ -1731,6 +1735,11 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                                             /* Depth badge — only for non-marker entries */
                                                                             <span className="ui-status-tag" data-variant="action">
                                                                                 深度: {prompt.injection_depth}
+                                                                            </span>
+                                                                        )}
+                                                                        {(preset.opusOnlineEnd === prompt.identifier || preset.opusOfflineEnd === prompt.identifier) && (
+                                                                            <span className="menu-desc w-full pt-1 pb-0.5" style={{ lineHeight: 1.5 }}>
+                                                                                Claude 缓存至此 · {[preset.opusOnlineEnd === prompt.identifier && "线上", preset.opusOfflineEnd === prompt.identifier && "线下"].filter(Boolean).join(" / ")}
                                                                             </span>
                                                                         )}
                                                                     </div>
@@ -1770,20 +1779,20 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                         </div>
                                                     </div>
 
-                                                    {(preset.opusOnlineEnd===prompt.identifier || preset.opusOfflineEnd===prompt.identifier) && <span className="menu-desc">Claude 缓存至此 · {preset.opusOnlineEnd===prompt.identifier?"线上 ":""}{preset.opusOfflineEnd===prompt.identifier?"线下":""}</span>}
+
                                                     {/* Detail Expanded Content */}
                                                     {isEditing && (
                                                         <div className="ui-entry-separator flex flex-col gap-3">
-                                                            <div className="flex justify-between items-start gap-2">
-                                                                {(prompt.injection_position??0)===0 && prompt.role!=="assistant" && !["shortTermMemory","chatHistory"].includes(prompt.identifier) && (
-                                                                    <div className="flex flex-wrap gap-3 text-xs">
-                                                                        {(["opusOnlineEnd","opusOfflineEnd"] as const).map(key=><label key={key}>
-                                                                            <input type="checkbox" checked={preset[key]===prompt.identifier} onChange={e=>updatePreset(preset.id,{[key]:e.target.checked?prompt.identifier:undefined})}/>
+                                                            {(prompt.injection_position??0)===0 && prompt.role!=="assistant" && !["shortTermMemory","chatHistory"].includes(prompt.identifier) && (
+                                                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                                                                        {(["opusOnlineEnd","opusOfflineEnd"] as const).map(key=><label key={key} className="inline-flex min-h-10 cursor-pointer items-center gap-2 whitespace-nowrap">
+                                                                            <span className="ui-mini-toggle"><input className="ui-mini-toggle-track" type="checkbox" checked={preset[key]===prompt.identifier} onChange={e=>updatePreset(preset.id,{[key]:e.target.checked?prompt.identifier:undefined})}/><span className="ui-mini-toggle-thumb" /></span>
                                                                             {key==="opusOnlineEnd"?"线上":"线下"}缓存至此
                                                                         </label>)}
-                                                                        <span className="menu-desc">每种模式只选一项，须在短期记忆及动态内容前。仅启用 OpenRouter Opus 5.5 时生效。</span>
+                                                                        <span className="menu-desc w-full" style={{ lineHeight: 1.6 }}>每种模式只选一项，须在短期记忆及动态内容前。仅启用 OpenRouter Opus 5.5 时生效。</span>
                                                                     </div>
                                                                 )}
+                                                            <div className="flex justify-between items-start gap-2">
                                                                 <AutoResizeTextarea
                                                                     value={prompt.name}
                                                                     onChange={(e) => {
