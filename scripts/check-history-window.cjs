@@ -161,3 +161,60 @@ assert.deepEqual(marks(initial),marks(following.send()));
 const otherModel={...following.cfg,defaultModel:"anthropic/claude-sonnet-4.5"};
 assert.deepEqual(following.send(following.raw,otherModel).body,following.send(following.raw,{...otherModel,historyDraft:undefined}).body);
 console.log("PASS cross-day, 5m, orphan tools, metadata, events and isolation");
+
+// Leading events share the A system message, then slide out of the normal budget.
+function mergedEvents(scope, turn, change = "") {
+    const h = history(5 + turn * 2);
+    const job = {}, round = "events" + ++seq;
+    const d = beginWindow(job, [scope], 1, "offline", 9, 8, true, true, round);
+    const events = Array.from({ length: 4 }, (_, i) => ({
+        kind: "entry", entryId: "event" + i, sourceTag: "recent_chat", tokens: 1
+    }));
+    const pool = [...events, ...h.map((_, msgIdx) => ({ kind: "history", msgIdx, tokens: 1 }))];
+    const base = pool.length - 9;
+    const start = chooseStart(d, pool, h, base);
+    const render = index => {
+        const rows = h.slice(Math.max(0, index - events.length));
+        const items = [
+            ...events.slice(index).map(e => ({ kind: "event", text: e.entryId, sourceTag: e.sourceTag, timestamp: h[0].createdAt })),
+            ...rows.map((m, historyIndex) => ({ kind: "history", historyIndex, timestamp: m.createdAt }))
+        ];
+        return toLlmRequestMessages(assemblePromptPayload({
+            preset, history: rows, character: { name: "Actor", id: "c" }, regexes: [], worldBooks: [],
+            appTags: ["chat", "offline"], timeAware: true, unifiedRecentItems: items, nativeToolHistory: true
+        }));
+    };
+    const raw = render(base);
+    if (start !== base && d.end) {
+        d.original = structuredClone(raw);
+        d.alternative = render(start);
+        if (change === "plugin") raw[0].content += " plugin";
+        if (change === "edit") d.alternative[0].content += " edited";
+    }
+    const cfg = { provider: "OpenRouter", defaultModel: "anthropic/claude-opus-5.5",
+        apiKey: "test", opusRoute: true, opusRound: round };
+    const plain = buildProviderRequest(cfg, preset, raw, {});
+    const result = buildProviderRequest({ ...cfg, historyDraft: () => d }, preset, raw, {});
+    assert.deepEqual(result.body.messages[0].content[0], plain.body.messages[0].content[0]);
+    if (change || d.blocked) assert.deepEqual(result.body, plain.body);
+    job.saved();
+    return result;
+}
+const firstEvent = mergedEvents("five", 0);
+assert.match(firstEvent.body.messages[0].content[1].text, /event0/);
+for (let turn = 1; turn <= 4; turn++) {
+    const r = mergedEvents("five", turn);
+    assert.match(r.opusStatus, /起点及 B 保持/);
+    assert.deepEqual(r.body.messages.slice(0, 5), firstEvent.body.messages.slice(0, 5));
+    assert.ok(JSON.stringify(r.body.messages).includes("item" + (4 + turn * 2)));
+}
+assert.match(mergedEvents("five", 5).opusStatus, /批量换窗/);
+mergedEvents("guard", 0);
+assert.match(mergedEvents("guard", 1, "plugin").opusStatus, /插件修改/);
+assert.match(mergedEvents("guard", 2).opusStatus, /起点及 B 保持/);
+assert.match(mergedEvents("guard", 3, "edit").opusStatus, /起始块变化/);
+assert.match(mergedEvents("guard", 4, "plugin").opusStatus, /插件修改/);
+assert.match(mergedEvents("guard", 5).opusStatus, /已暂停/);
+resumeHistory();
+assert.match(mergedEvents("guard", 5).opusStatus, /首次建窗/);
+console.log("PASS merged A + sliding events, five turns, rollover, plugin, retry, pause and restore");

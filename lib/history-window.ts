@@ -7,7 +7,7 @@ export type WindowJob = { saved?: () => void };
 type Wire = { role: string; content: unknown; tool_calls?: unknown };
 type Draft = {
     key: string; version: string; mode: string; budget: number; growth: number; enabled: boolean;
-    old?: Anchor; job: WindowJob; round: string; observe: boolean;
+    blocked?: boolean; old?: Anchor; job: WindowJob; round: string; observe: boolean;
     start?: string; end?: string; ids?: string[]; size?: number; baseSize?: number;
     reason?: string; keep?: boolean; proposed?: Anchor; failed?: boolean;
     alternative?: LlmRequestMessage[]; original?: LlmRequestMessage[];
@@ -33,8 +33,20 @@ function read(key: string): Anchor | undefined {
         if (data?.start && data.end && Array.isArray(data.digest)) return data;
     } catch { /* unavailable storage */ }
 }
+// A broken boundary must not turn every other request into a paid cold start.
+const guardPrefix = "float.history.guard.";
+function failures(key: string): number {
+    try {
+        const g = JSON.parse(localStorage.getItem(guardPrefix + key) || "null");
+        return g && (g.count >= 2 || Date.now() - g.at < 3600000) ? g.count : 0;
+    } catch { return 0 }
+}
 export function resumeHistory() {
     for (const key of Object.keys(localStorage)) {
+        if (key.startsWith(guardPrefix) && failures(key.slice(guardPrefix.length)) >= 2) {
+            localStorage.removeItem(key.slice(guardPrefix.length));
+            localStorage.removeItem(key);
+        }
         if (key.startsWith(prefix) && (read(key)?.writes ?? 0) >= 2) localStorage.removeItem(key);
     }
 }
@@ -57,15 +69,22 @@ job, key, old, version: fingerprint([version, budget, growth]), mode, budget, gr
             d.reason = "无法保存锚点";
             return d;
         }
+        d.blocked = failures(key) >= 2;
         latest.set(key, round);
         job.saved = () => {
             if (latest.get(key) !== round) return;
             latest.delete(key);
             try {
-                if (read(key)?.round !== old?.round) return;
+                if (d.blocked || read(key)?.round !== old?.round) return;
                 if (d.proposed && !d.failed) {
                     localStorage.setItem(key, JSON.stringify(d.proposed));
-                } else if (old && old.writes < 2 && d.failed) localStorage.removeItem(key);
+                    localStorage.removeItem(guardPrefix + key);
+                } else if (d.failed) {
+                    // Keep the last verified IDs and hashes for one retry, never replay saved text.
+                    localStorage.setItem(guardPrefix + key, JSON.stringify({
+                        count: failures(key) + 1, at: Date.now()
+                    }));
+                }
             } catch { /* storage failure must not affect the saved chat */ }
         };
     }
@@ -81,6 +100,7 @@ export function chooseStart(d: Draft, pool: Item[], history: ChatMessage[], base
 
     if (!Number.isSafeInteger(d.budget) || d.budget <= 0 || !Number.isSafeInteger(d.growth) || d.growth <= 0) return skip("预算未启用");
     if (d.failed) return base;
+    if (d.blocked) return skip("连续两轮窗口校验失败，已暂停，请在记忆设置恢复");
     if ((old?.writes ?? 0) >= 2) return skip("连续重写，已暂停，请在记忆设置恢复");
     if (!pool[base]) return skip("没有完整历史");
     const ids = pool.map(id);
@@ -177,7 +197,7 @@ export function applyWindow(d: Draft, body: Record<string, unknown>, messages: L
     const report = (why: string, used = false) => {
         const size = (used ? d.size : d.baseSize) ?? 0;
         const max = d.enabled ? d.budget + d.growth : d.budget;
-        return label + why + (d.observe ? " · H " + d.budget + " / 上限 " + max + " / 当前估算 " + size + " / 余 " + Math.max(0, max - size)
+        return label + why + (d.observe ? " · H " + d.budget + " / 上限 " + max + " / 当前估算 " + size + (used ? " / 扩窗余量 " + Math.max(0, max - size) : " / 未扩窗")
             + " · " + (d.stats ?? "") : "") + " · " + status;
     };
     const fail = (why: string) => { d.failed = true; d.reason = why; return report("原窗口 · " + why) };
@@ -198,16 +218,38 @@ export function applyWindow(d: Draft, body: Record<string, unknown>, messages: L
     const alt = d.alternative ?? messages;
     const r = region(alt);
     if (r.open < 0 || r.close <= r.open) return fail("扩窗标签丢失");
+    // The assembler can merge leading short-term events into the system message
+    // containing A. Stage its replacement until every check (including B) passes.
+    let opening = messages[open];
+    let encodedOpening = wire[open];
     if (d.alternative) {
         const original = d.original!;
         const o = region(original);
         // Fail closed if plugin edits or merging make the replacement range ambiguous.
         const same = (x: LlmRequestMessage[], y: LlmRequestMessage[]) => JSON.stringify(x.map(encode)) === JSON.stringify(y.map(encode));
-        if (o.open < 0 || o.close <= o.open ||
-            !same(original.slice(o.open, o.close + 1), messages.slice(open, close + 1)) ||
-            !same(original.slice(o.open, o.open + 1), alt.slice(r.open, r.open + 1)) ||
-            !same(original.slice(o.close, o.close + 1), alt.slice(r.close, r.close + 1)))
-            return fail("插件或合并边界变化");
+        if (o.open < 0 || o.close <= o.open) return fail("原始历史标签丢失");
+        if (!same(original.slice(o.open, o.close + 1), messages.slice(open, close + 1)))
+            return fail("插件修改了历史区或边界");
+        if (!same([original[o.close]], [alt[r.close]])) return fail("历史结束边界变化");
+        const candidate = alt[r.open];
+        if (!same([opening], [candidate])) {
+            const tag = "<shortTermMemory>";
+            const left = opening.content, right = candidate.content;
+            if (opening.role !== "system" || candidate.role !== "system" ||
+                typeof left !== "string" || typeof right !== "string" ||
+                !left.includes(tag) || left.split(tag).length !== 2 || right.split(tag).length !== 2 ||
+                left.slice(0, left.indexOf(tag)) !== right.slice(0, right.indexOf(tag)) ||
+                opening.opusEnd !== candidate.opusEnd)
+                return fail("短期记忆标签或前置文本变化");
+            if (opening.opusEnd) {
+                const parts = encodedOpening.content;
+                if (!Array.isArray(parts) || parts[0]?.text !== opening.opusEnd ||
+                    !parts[0].cache_control || left.indexOf(tag) < opening.opusEnd.length)
+                    return fail("固定断点与短期记忆重叠");
+                encodedOpening = { ...encodedOpening, content: [parts[0], { type: "text", text: right.slice(opening.opusEnd.length) }] };
+            } else encodedOpening = encode(candidate);
+            opening = candidate;
+        }
     }
     if (messages.slice(0, open + 1).every(m => !("opusEnd" in m && m.opusEnd))) return fail("A 位于历史之后");
     const mid = alt.slice(r.open + 1, r.close);
@@ -222,18 +264,18 @@ export function applyWindow(d: Draft, body: Record<string, unknown>, messages: L
     const last = blocks[pos];
     if (last.role !== "assistant" || last.tool_calls || typeof last.content !== "string" || !last.content.trim())
         return fail("B 无稳定文本");
-    const digest = [fingerprint([body.tools, body.reasoning]), ...wire.slice(0, open + 1).map(fingerprint),
+    const digest = [fingerprint([body.tools, body.reasoning]), ...wire.slice(0, open).map(fingerprint), fingerprint(encodedOpening),
         ...blocks.slice(0, pos + 1).map(fingerprint)];
     const expected = d.first ?? (d.keep ? d.old?.digest : undefined);
     if (expected) {
         const index = digest.findIndex((v, i) => v !== expected[i]);
         if (index >= 0 || digest.length !== expected.length)
-            return fail(index === 0 ? "工具或推理参数变化" : index > 0 && index <= open + 1 ? "固定区变化" : "历史前缀变化 " + source(mid[index - open - 2]) + " #" + (index < 0 ? digest.length : index));
+            return fail(index === 0 ? "工具或推理参数变化" : index > 0 && index === open + 1 ? "短期记忆起始块变化" : index > 0 && index <= open ? "固定区变化" : "历史前缀变化 " + source(mid[index - open - 2]) + " #" + (index < 0 ? digest.length : index));
     }
     d.first = digest;
     last.content = [{ type: "text", text: last.content, cache_control: { type: "ephemeral", ttl: "1h" } }];
-    d.sent = [...messages.slice(0, open + 1), ...mid, ...messages.slice(close)];
-    wire.splice(open + 1, close - open - 1, ...blocks);
+    d.sent = [...messages.slice(0, open), opening, ...mid, ...messages.slice(close)];
+    wire.splice(open, close - open, encodedOpening, ...blocks);
     d.proposed ??= { start: d.start, end: d.end, digest, version: d.version, writes: d.keep ? (d.old?.writes ?? 0) : 0, round: d.round, at: Date.now() };
     if (d.keep && d.old && Date.now() - d.old.at < 3600000 && !tracking.has(d.round)) {
         tracking.set(d.round, { key: d.key, state: d.proposed });
