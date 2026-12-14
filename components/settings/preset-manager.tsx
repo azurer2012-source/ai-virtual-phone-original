@@ -1770,10 +1770,20 @@ export function PresetManager({ isActive = true }: { isActive?: boolean } = {}) 
                                                         </div>
                                                     </div>
 
+                                                    {(preset.opusOnlineEnd===prompt.identifier || preset.opusOfflineEnd===prompt.identifier) && <span className="menu-desc">Claude 缓存至此 · {preset.opusOnlineEnd===prompt.identifier?"线上 ":""}{preset.opusOfflineEnd===prompt.identifier?"线下":""}</span>}
                                                     {/* Detail Expanded Content */}
                                                     {isEditing && (
                                                         <div className="ui-entry-separator flex flex-col gap-3">
                                                             <div className="flex justify-between items-start gap-2">
+                                                                {(prompt.injection_position??0)===0 && prompt.role!=="assistant" && !["shortTermMemory","chatHistory"].includes(prompt.identifier) && (
+                                                                    <div className="flex flex-wrap gap-3 text-xs">
+                                                                        {(["opusOnlineEnd","opusOfflineEnd"] as const).map(key=><label key={key}>
+                                                                            <input type="checkbox" checked={preset[key]===prompt.identifier} onChange={e=>updatePreset(preset.id,{[key]:e.target.checked?prompt.identifier:undefined})}/>
+                                                                            {key==="opusOnlineEnd"?"线上":"线下"}缓存至此
+                                                                        </label>)}
+                                                                        <span className="menu-desc">每种模式只选一项，须在短期记忆及动态内容前。仅启用 OpenRouter Opus 5.5 时生效。</span>
+                                                                    </div>
+                                                                )}
                                                                 <AutoResizeTextarea
                                                                     value={prompt.name}
                                                                     onChange={(e) => {

@@ -57,7 +57,8 @@ export function finishCacheRequest(id: string, outcome: string, status?: number,
     if (!item) return;
     const details = usage?.prompt_tokens_details as Record<string, unknown> | undefined;
     const cached = details?.cached_tokens ?? usage?.cachedContentTokenCount ?? usage?.cache_read_input_tokens;
-    const input = usage?.prompt_tokens ?? usage?.promptTokenCount;
+    const input = usage?.prompt_tokens ?? usage?.promptTokenCount ?? (typeof usage?.input_tokens === "number"
+        ? usage.input_tokens + Number(usage.cache_creation_input_tokens ?? 0) + Number(usage.cache_read_input_tokens ?? 0) : undefined);
     item.response = { completedAt: new Date().toISOString(), elapsedMs: Date.now() - Date.parse(item.time), status, outcome,
         usage, cachedTokens: typeof cached === "number" ? cached : undefined,
         inputTokens: typeof input === "number" ? input : undefined, cacheReported: typeof cached === "number" };
@@ -65,17 +66,28 @@ export function finishCacheRequest(id: string, outcome: string, status?: number,
 }
 
 /** Read a clone only when diagnostics are enabled; never consume the caller's response. */
-export async function captureCacheResponse(id: string, response: Response) {
+export async function captureCacheResponse(id: string, response: Response, ticket?: OpusTicket) {
+    let generation: string | undefined, provider: string | undefined, model: string | undefined;
+    let ended = false, failed = false;
+    const finish = (outcome: string) => {
+        if (id) finishCacheRequest(id, outcome, response.status, usage);
+        if (ticket) recordOpus(ticket, outcome, usage, generation, provider, model);
+    };
     let usage: Record<string, unknown> | undefined;
     const inspect = (text: string) => {
         try {
+            if (text === "[DONE]") { ended = true; return; }
             const value = JSON.parse(text);
+            if (value.error) failed = true;
+            if (typeof value.id === "string") generation = value.id;
+            if (typeof value.provider === "string") provider = value.provider;
+            if (typeof value.model === "string") model = value.model;
             const found = value.usage ?? value.usageMetadata;
             if (found && typeof found === "object") usage = { ...usage, ...found };
         } catch { /* SSE markers and incomplete/error payloads have no usage. */ }
     };
     const reader = response.body?.getReader();
-    if (!reader) { finishCacheRequest(id, "empty", response.status); return; }
+    if (!reader) { finish("empty"); return; }
     const decoder = new TextDecoder();
     const streaming = response.headers.get("content-type")?.includes("text/event-stream");
     let buffer = "";
@@ -89,13 +101,52 @@ export async function captureCacheResponse(id: string, response: Response) {
             }
             if (buffer.length > 2_000_000) {
                 void reader.cancel().catch(() => undefined);
-                finishCacheRequest(id, "diagnostic_limit", response.status, usage); return;
+                finish("diagnostic_limit"); return;
             }
             if (done) break;
         }
         if (streaming) { if (buffer.startsWith("data:")) inspect(buffer.slice(5).trim()); }
         else inspect(buffer);
-        finishCacheRequest(id, response.ok ? "complete" : "http_error", response.status, usage);
-    } catch { finishCacheRequest(id, "interrupted", response.status, usage); }
+        finish(!response.ok || failed ? "http_error" : ticket && streaming && !ended ? "interrupted" : "complete");
+    } catch { finish("interrupted"); }
     finally { reader.releaseLock(); }
+}
+
+type OpusTicket = { round: string; status: string; time: number; id: string };
+type OpusEntry = OpusTicket & {
+    outcome: string; generation?: string; provider?: string; model?: string;
+    input?: number; output?: number; read?: number; write?: number; normal?: number;
+    cost?: number; estimate?: number; thinking?: number;
+};
+let ledger: OpusEntry[] = [];
+export function clearOpusLedger() { ledger = []; notify(); }
+export function getOpusLedger() {
+    const groups = new Map<string, OpusEntry[]>();
+    for (const entry of ledger) {
+        const entries = groups.get(entry.round) ?? [];
+        entries.push(entry);
+        groups.set(entry.round, entries);
+    }
+    return Array.from(groups, ([round, entries]) => ({
+        round, entries, total: entries.every(e => e.cost != null && e.outcome === "complete")
+            ? entries.reduce((sum,e)=>sum+(e.cost??0),0) : undefined,
+    })).reverse();
+}
+
+// Keep only billing metadata, even when full prompt diagnostics are disabled.
+export function recordOpus(ticket: OpusTicket, outcome: string, usage?: Record<string, unknown>,
+    generation?: string, provider?: string, model?: string) {
+    if (ledger.some(e=>e.id===ticket.id || (generation && e.generation===generation))) return;
+    const number = (v: unknown) => typeof v==="number" && Number.isFinite(v) && v>=0 ? v : undefined;
+    const details = usage?.prompt_tokens_details as Record<string, unknown> | undefined;
+    const input = number(usage?.prompt_tokens), output = number(usage?.completion_tokens);
+    const read = number(details?.cached_tokens), write = number(details?.cache_write_tokens);
+    const thinking = number((usage?.completion_tokens_details as Record<string,unknown>)?.reasoning_tokens);
+    const normal = input!=null && read!=null && write!=null && input>=read+write ? input-read-write : undefined;
+    const rate = ticket.status.endsWith("1h") ? 8 : ticket.status.endsWith("5m") ? 5 : undefined;
+    const estimate = normal!=null && output!=null && (write===0 || rate!=null) && outcome==="complete"
+        ? (normal*4 + (read??0)*0.2 + (write??0)*(rate??0) + output*20)/1e6 : undefined;
+    ledger.push({...ticket,outcome,generation,provider,model,input,output,read,write,normal,thinking,estimate,cost:number(usage?.cost)});
+    if (ledger.length>50) ledger.shift();
+    notify();
 }

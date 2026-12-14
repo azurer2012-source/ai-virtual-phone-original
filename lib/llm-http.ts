@@ -4,7 +4,7 @@
 //  - serverProxy 标记（OpenCode 网关）：改发本站 /api/llm-proxy，由服务端转发，
 //    绕过 opencode.ai 未开放浏览器 CORS 的问题。
 
-import { captureCacheRequest, captureCacheResponse, finishCacheRequest } from "./cache-diagnostics";
+import { recordOpus, captureCacheRequest, captureCacheResponse, finishCacheRequest } from "./cache-diagnostics";
 import type { LlmRequestPayload } from "./llm-provider-adapter";
 
 export type FetchLlmPayloadOptions = {
@@ -19,12 +19,14 @@ export function fetchLlmPayload(
     const bodyText = JSON.stringify(payload.body);
     let diagnosticId: string | undefined;
     try { diagnosticId = captureCacheRequest(payload, options.diagnosticSessionId); } catch { /* Diagnostics must never interrupt a request. */ }
+    const ticket = payload.opusRound && payload.opusStatus ? { round: payload.opusRound, status: payload.opusStatus, time: Date.now(), id: crypto.randomUUID() } : undefined;
     const observe = (pending: Promise<Response>): Promise<Response> => pending.then(response => {
-        if (diagnosticId) {
-            try { void captureCacheResponse(diagnosticId, response.clone()).catch(() => undefined); } catch { /* No effect on delivery. */ }
+        if (diagnosticId || ticket) {
+            try { void captureCacheResponse(diagnosticId || "", response.clone(), ticket).catch(() => undefined); } catch { /* No effect on delivery. */ }
         }
         return response;
     }, error => {
+        if (ticket) recordOpus(ticket, options.signal?.aborted ? "aborted" : "network_error");
         if (diagnosticId) finishCacheRequest(diagnosticId, options.signal?.aborted ? "aborted" : "network_error");
         throw error;
     });

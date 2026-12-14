@@ -39,6 +39,7 @@ export type LLMMessage = {
         depth?: number;
         order?: number;
         _fromHistory?: boolean;
+        opusEnd?: string;
     };
 };
 
@@ -140,6 +141,7 @@ export interface AssemblerInput {
 }
 
 type PromptBlock = {
+    opusBoundary?: boolean;
     text: string;
     role: LLMMessageRole;
     depth: number;
@@ -617,6 +619,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
     const activeTags: string[] = input.appTags
         ? [...input.appTags]
         : [appId, ...(followUpCount > 0 ? ["followup"] : [])];
+    const opusEnd = appId === "chat" ? (activeTags.includes("offline") ? preset?.opusOfflineEnd : preset?.opusOnlineEnd) : undefined;
     const followUpDelay = input.followUpDelay ?? 0;
     const timedWakeElapsedMinutes = input.timedWakeElapsedMinutes ?? 0;
     const timedWakeIntent = input.timedWakeIntent ?? "";
@@ -797,6 +800,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                                 depth: beforeHistoryDepth,
                                 order: orderIdx++,
                                 marker: p.identifier,
+                                opusBoundary: opusEnd === p.identifier && p.role !== "assistant",
                             });
                         }
                     }
@@ -830,6 +834,7 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                         depth: beforeHistoryDepth,
                         order: orderIdx++,
                         marker: p.name || p.identifier,
+                        opusBoundary: opusEnd === p.identifier && p.role !== "assistant",
                     });
                 }
             } else {
@@ -1103,7 +1108,8 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                 toolCalls: b.toolCalls,
                 toolCallId: b.toolCallId,
                 name: b.toolName,
-                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory },
+                _debugMeta: { marker: b.marker, depth: b.depth, order: b.order, _fromHistory: b.fromHistory,
+                    ...(b.opusBoundary && processedText.trim() ? { opusEnd: processedText } : {}) },
             });
         }
     });
@@ -1121,9 +1127,12 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
             && typeof cur.content === "string"
             && typeof prev.content === "string";
         if (canMerge) {
+            const boundary = cur._debugMeta?.opusEnd;
+            const prefix = boundary ? prev.content + "\n\n" + boundary : undefined;
             prev.content = prev.content + "\n\n" + cur.content;
             prev._debugMeta = {
                 ...prev._debugMeta,
+                ...(prefix ? { opusEnd: prefix } : {}),
                 marker: mergeMarkerText(prev._debugMeta?.marker, cur._debugMeta?.marker),
             };
             finalPayload.splice(i, 1);

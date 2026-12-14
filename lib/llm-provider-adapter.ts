@@ -28,8 +28,8 @@ export type LlmToolCall = {
 };
 
 export type LlmRequestMessage =
-    | { role: "system"; content: string | LLMContentPart[]; marker?: string }
-    | { role: "user"; content: string | LLMContentPart[]; marker?: string }
+    | { role: "system"; content: string | LLMContentPart[]; opusEnd?: string; marker?: string }
+    | { role: "user"; content: string | LLMContentPart[]; opusEnd?: string; marker?: string }
     | { role: "assistant"; content: string; marker?: string; reasoning?: string; openRouterReasoningDetails?: unknown[]; toolCalls?: LlmToolCall[] }
     | { role: "tool"; content: string; name: string; toolCallId: string; marker?: string };
 
@@ -41,6 +41,8 @@ export type LlmRequestPayload = {
     messagesForLog: { role: string; content: string | LLMContentPart[]; marker?: string }[];
     /** 需要经本站 /api/llm-proxy 服务端转发（OpenCode 网关未开放浏览器 CORS 时置 true） */
     serverProxy?: boolean;
+    opusStatus?: string;
+    opusRound?: string;
 };
 
 export type LlmParsedResponse = {
@@ -108,6 +110,7 @@ export function toLlmRequestMessages(messages: LLMMessage[]): LlmRequestMessage[
             };
         }
         const role = message.role;
+        const end = message._debugMeta?.opusEnd ?? (message as { opusEnd?: string }).opusEnd;
         if (role === "assistant") {
             return {
                 role,
@@ -121,6 +124,7 @@ export function toLlmRequestMessages(messages: LLMMessage[]): LlmRequestMessage[
         return {
             role,
             content: message.content,
+            ...(end ? { opusEnd: end } : {}),
             marker: message._debugMeta?.marker,
         } as LlmRequestMessage;
     });
@@ -479,6 +483,27 @@ function geminiContentFromParts(content: string | LLMContentPart[]): unknown[] {
     });
 }
 
+function configureOpus(config: ApiConfig, body: Record<string, unknown>, messages: LlmRequestMessage[]): string {
+    const wire = body.messages as { role: string; content: unknown }[];
+    if (wire.at(-1)?.role === "assistant") throw new Error("Opus 5.5 不支持助手预填，请关闭末尾的 assistant 预填条目");
+    body.provider = { only: ["anthropic"], allow_fallbacks: false };
+    body.reasoning = { effort: config.opusEffort ?? "medium" };
+    if (body.stream) body.stream_options = { include_usage: true };
+    for (const key of ["temperature","top_p","top_k","min_p","top_a","frequency_penalty","presence_penalty","repetition_penalty"]) delete body[key];
+    const ttl = config.opusTTL ?? "1h";
+    if (ttl === "off") return "固定缓存关闭";
+    const index = messages.findIndex(m => "opusEnd" in m && m.opusEnd);
+    const source = messages[index];
+    if (!source || !("opusEnd" in source) || !source.opusEnd) return "未找到有效断点，请检查当前预设和条目位置";
+    const prefix = source.opusEnd;
+    const original = wire[index].content;
+    if (typeof original !== "string" || !original.startsWith(prefix)) return "插件已修改断点前文本，本次未写入断点";
+    const tail = original.slice(prefix.length);
+    wire[index].content = [{ type: "text", text: prefix, cache_control: { type: "ephemeral", ttl } },
+        ...(tail ? [{ type: "text", text: tail }] : [])];
+    return "固定前缀 " + ttl;
+}
+
 function buildOpenAICompatibleRequest(
     config: ApiConfig,
     preset: PresetConfig | null,
@@ -542,6 +567,8 @@ function buildOpenAICompatibleRequest(
         }));
     }
     return {
+        ...(config.opusRound && config.opusRoute && config.provider === "OpenRouter" && config.defaultModel === "anthropic/claude-opus-5.5"
+            ? { opusRound: config.opusRound, opusStatus: configureOpus(config, body, messages) } : {}),
         url: buildChatCompletionsUrl(baseUrl),
         headers: buildRequestHeaders(config, baseUrl),
         body,

@@ -66,6 +66,8 @@ export type Prompt = {
 };
 
 export type PresetConfig = SettingItemMeta & {
+    opusOnlineEnd?: string;
+    opusOfflineEnd?: string;
     builtIn?: boolean;
     builtInVersion?: number;
     temperature: number;
@@ -143,6 +145,11 @@ export type RegexConfig = SettingItemMeta & {
 
 // --- ApiConfig (migrated from api-settings.tsx) ---
 export type ApiConfig = {
+    /** Internal grouping key, assigned only to a single chat request chain. */
+    opusRound?: string;
+    opusRoute?: boolean;
+    opusTTL?: "off" | "5m" | "1h";
+    opusEffort?: "low" | "medium" | "high" | "xhigh" | "max";
     id: string;
     name?: string;
     provider: string;

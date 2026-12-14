@@ -1196,7 +1196,12 @@ export async function sendLLMToolStreamRequest(
         // 容错解析：中转把超长工具参数 JSON 行切开时做碎片重组，
         // 不再因单行 JSON Parse error 杀掉整条流（写 APP 大参数时高发）
         const sseParser = createSseJsonParser();
+        const details: unknown[] = [];
         const handleParsedDelta = async (data: unknown) => {
+            if (request.opusRound) {
+                const blocks = (data as { choices?: { delta?: { reasoning_details?: unknown } }[] })?.choices?.[0]?.delta?.reasoning_details;
+                if (Array.isArray(blocks)) details.push(...blocks);
+            }
             const reason = extractFinishReason(data as Record<string, unknown>);
             if (typeof reason === "string" && reason) finishReason = reason.slice(0, 80);
             {
@@ -1289,7 +1294,7 @@ export async function sendLLMToolStreamRequest(
         return {
             content,
             reasoning,
-            openRouterReasoningDetails: undefined,
+            openRouterReasoningDetails: details.length ? details : undefined,
             toolCalls,
             truncatedToolCalls: truncatedNames.length ? truncatedNames : undefined,
             rawResponse: logEntryRaw,
@@ -2035,7 +2040,10 @@ export async function buildChatPromptMessages(
         if (receipts) llmMessages.push({ role: "system", content: receipts });
     }
 
-    return { llmMessages, character, config, preset, regexes, userIdentity, toolsEnabled };
+    const chatConfig = resolvedAppId === "chat" && !session.isGroup && !promptProfile && config.opusRoute
+        && config.provider === "OpenRouter" && config.defaultModel === "anthropic/claude-opus-5.5"
+        ? { ...config, opusRound: crypto.randomUUID() } : config;
+    return { llmMessages, character, config: chatConfig, preset, regexes, userIdentity, toolsEnabled };
 }
 
 export type ChatCompletionCallbacks = {
@@ -2375,7 +2383,7 @@ async function generateNativeChatCompletion(
             content: afterActionStrip,
             rawContent: displayContent,
             reasoning: onlineThinkingEnabled ? (extractThinkingTag(result.content, onlineThinkingTag) || undefined) : result.reasoning,
-            openRouterReasoningDetails: onlineThinkingEnabled ? undefined : result.openRouterReasoningDetails,
+            openRouterReasoningDetails: onlineThinkingEnabled && !config.opusRound ? undefined : result.openRouterReasoningDetails,
             toolCalls: result.toolCalls,
         });
         if (afterActionStrip) {
