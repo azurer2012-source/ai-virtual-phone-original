@@ -205,21 +205,21 @@ const firstEvent = mergedEvents("five", 0);
 assert.match(firstEvent.body.messages[0].content[1].text, /event0/);
 for (let turn = 1; turn <= 4; turn++) {
     const r = mergedEvents("five", turn);
-    assert.match(r.opusStatus, /起点及 B 保持/);
+    assert.match(r.opusStatus, /沿用当前缓存周期/);
     assert.deepEqual(r.body.messages.slice(0, 5), firstEvent.body.messages.slice(0, 5));
     assert.ok(JSON.stringify(r.body.messages).includes("item" + (4 + turn * 2)));
 }
-assert.match(mergedEvents("five", 5).opusStatus, /批量换窗/);
+assert.match(mergedEvents("five", 5).opusStatus, /开始新缓存周期/);
 mergedEvents("guard", 0);
 assert.match(mergedEvents("guard", 1, "plugin").opusStatus, /插件修改/);
-assert.match(mergedEvents("guard", 2).opusStatus, /起点及 B 保持/);
+assert.match(mergedEvents("guard", 2).opusStatus, /沿用当前缓存周期/);
 assert.match(mergedEvents("guard", 3, "edit").opusStatus, /起始块变化/);
 assert.match(mergedEvents("guard", 4, "plugin").opusStatus, /插件修改/);
 assert.match(mergedEvents("guard", 5).opusStatus, /已暂停/);
 assert.deepEqual([...pausedWindows().values()], ["validation"]);
 resumeHistory();
 assert.equal(pausedWindows().size, 0);
-assert.match(mergedEvents("guard", 5).opusStatus, /首次建窗/);
+assert.match(mergedEvents("guard", 5).opusStatus, /首次建立历史缓存/);
 console.log("PASS merged A + sliding events, five turns, rollover, plugin, retry, pause and restore");
 
 // The follow-up uses a different tools array, while the main window advances and rolls over.
@@ -227,8 +227,8 @@ for (const n of [5,7,9,11,13]) {
     const m = make("plan-continuation", history(n), {offline:true});
     const primary = buildProviderRequest(m.cfg, preset, m.raw, { stream:true, tools:[{ name: 'plan', description: 'plan', parameters: {type: 'object'} }] });
     assert.equal(marks(primary).length, 2, primary.opusStatus);
-    if (n === 11) assert.match(primary.opusStatus, /批量换窗/);
-    if (n === 13) assert.match(primary.opusStatus, /起点及 B 保持/);
+    if (n === 11) assert.match(primary.opusStatus, /开始新缓存周期/);
+    if (n === 13) assert.match(primary.opusStatus, /沿用当前缓存周期/);
     const follow = m.send([...m.raw,
         {role:"assistant",content:"",toolCalls:[{id:"p",name:"plan",args:{}}]},
         {role:"tool",toolCallId:"p",name:"plan",content:"done"}]);
@@ -239,3 +239,47 @@ for (const n of [5,7,9,11,13]) {
     m.save();
 }
 console.log("PASS isolated tool fallback across consecutive rounds and rollover");
+
+// Run both proactive triggers through the real request adapter, without network.
+const kv = require('../lib/kv-db.ts');
+const prefs = new Map();
+kv.kvGet = key => prefs.get(key);
+kv.kvSet = (key, value) => prefs.set(key,value);
+const { proactiveApi, saveProactivePolicy } = require('../lib/proactive-api.ts');
+const mainApi = Object.freeze({id:'main',apiKey:'secret-main',provider:'OpenRouter',defaultModel:'anthropic/claude-opus-5.5',opusRoute:true,opusTTL:'1h'});
+const spare = {...mainApi,id:'spare',apiKey:'secret-spare',defaultModel:'test/flash'};
+const apis = [mainApi,spare];
+const resolve = tag => proactiveApi(mainApi,apis,['chat','text',tag]);
+const request = tag => buildProviderRequest({...resolve(tag),opusRound:'sample'},preset,prepare(history(5)),{});
+assert.equal(marks(request('followup')).length,1);
+assert.equal(marks(request('idle_wake')).length,0);
+assert.deepEqual(request('idle_wake').body.provider, request('followup').body.provider);
+for(const tag of ['followup','idle_wake']){
+    saveProactivePolicy(tag,{mode:'independent',apiId:'spare'});
+    assert.equal(request(tag).body.model,'test/flash');
+    assert.equal(marks(request(tag)).length,0);
+    assert.equal(proactiveApi(mainApi,[mainApi],[tag]), undefined);
+    saveProactivePolicy(tag,{mode:'off'});
+    assert.equal(marks(request(tag)).length,0);
+    saveProactivePolicy(tag,{mode:'inherit'});
+    assert.equal(marks(request(tag)).length,1);
+}
+saveProactivePolicy('idle_wake',{mode:'independent',apiId:'spare'});
+for(const tag of ['followup','offline','moments','timed_wake','period_care','user_timed_wake']) assert.equal(resolve(tag),mainApi);
+assert.ok(!JSON.stringify([...prefs]).includes('secret'));
+console.log("PASS proactive defaults, routing, missing config, no A/B, independent settings, no secret copies");
+
+const relay = {...mainApi,id:"relay",provider:"OpenAI",baseUrl:"https://example.invalid/v1"};
+const mixed = [...apis,relay];
+for (const mode of ["inherit","off","independent"]) {
+    saveProactivePolicy("followup",{mode,apiId:"spare"});
+    for (const bound of [mainApi,relay,spare]) {
+        const selected = proactiveApi(bound,mixed,["chat","followup"]);
+        assert.equal(selected.id,mode==="independent"?"spare":bound.id);
+        const req=buildProviderRequest({...selected,opusRound:"sample"},preset,prepare(history(5)),{});
+        assert.equal(marks(req).length,mode==="inherit" && bound===mainApi ? 1:0);
+    }
+}
+const charScope = id => beginWindow({},["identity",id,"session",false,"api","model"],1,"test",5,4,true,true,"test-"+id);
+assert.notEqual(charScope("alice").key,charScope("bob").key);
+console.log("PASS mixed character API bindings, relay with identical model name, isolated history keys");

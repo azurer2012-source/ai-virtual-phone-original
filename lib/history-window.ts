@@ -118,7 +118,7 @@ export function chooseStart(d: Draft, pool: Item[], history: ChatMessage[], base
 
     if (!Number.isSafeInteger(d.budget) || d.budget <= 0 || !Number.isSafeInteger(d.growth) || d.growth <= 0) return skip("预算未启用");
     if (d.failed) return base;
-    if (d.blocked) return skip("连续两轮窗口校验失败，已暂停，请在记忆设置恢复");
+    if (d.blocked) return skip("连续两轮历史校验失败，已暂停，请在记忆设置恢复");
     if ((old?.writes ?? 0) >= 2) return skip("连续重写，已暂停，请在记忆设置恢复");
     if (!pool[base]) return skip("没有完整历史");
     const ids = pool.map(id);
@@ -128,8 +128,8 @@ export function chooseStart(d: Draft, pool: Item[], history: ChatMessage[], base
         if (at < 0 || !ids.includes(old.end)) { d.failed = true; return skip("历史锚点已删除或隐藏") }
         if (sum(at) <= d.budget + d.growth) {
             start = at; d.keep = true;
-        } else d.reason = "超过上限，批量换窗";
-    } else d.reason = old ? "设置变化，重选窗口" : "首次建窗";
+        } else d.reason = "超过上限，开始新缓存周期";
+    } else d.reason = old ? "设置变化，重选历史范围" : "首次建立历史缓存";
     // A cut through an assistant group / tool exchange must move back to the initiating user.
     const safe = (i: number) => {
         if (i === 0) return true;
@@ -215,10 +215,10 @@ export function applyWindow(d: Draft, body: Record<string, unknown>, messages: L
     const report = (why: string, used = false) => {
         const size = (used ? d.size : d.baseSize) ?? 0;
         const max = d.enabled ? d.budget + d.growth : d.budget;
-        return label + why + (d.observe ? " · H " + d.budget + " / 上限 " + max + " / 当前估算 " + size + (used ? " / 扩窗余量 " + Math.max(0, max - size) : " / 未扩窗")
+        return label + why + (d.observe ? " · H " + d.budget + " / 上限 " + max + " / 当前估算 " + size + (used ? " / 剩余增长空间 " + Math.max(0, max - size) : " / 未启用增长区间")
             + " · " + (d.stats ?? "") : "") + " · " + status;
     };
-    const fail = (why: string) => { d.failed = true; d.reason = why; return report("原窗口 · " + why) };
+    const fail = (why: string) => { d.failed = true; d.reason = why; return report("常规历史 · " + why) };
     const { open, close } = region(messages);
     if (d.observe && !d.enabled && !d.failed) {
         const before = observed.get(d.key);
@@ -229,13 +229,13 @@ export function applyWindow(d: Draft, body: Record<string, unknown>, messages: L
         observed.set(d.key, hashes);
         return report("仅观察 · " + diff);
     }
-    if (d.failed || !d.end || !d.start || !d.ids) return report("原窗口 · " + (d.reason ?? "未启用"));
+    if (d.failed || !d.end || !d.start || !d.ids) return report("常规历史 · " + (d.reason ?? "未启用"));
     if (status !== "固定前缀 1h" || open < 0 || close <= open) return fail("A 或历史标签无效");
     if (messages.slice(open + 1, close).some(m => m.marker?.includes("protocol:synthesized-tool-result")) && !d.alternative)
         return fail("工具配对不完整");
     const alt = d.alternative ?? messages;
     const r = region(alt);
-    if (r.open < 0 || r.close <= r.open) return fail("扩窗标签丢失");
+    if (r.open < 0 || r.close <= r.open) return fail("历史区间标签丢失");
     // The assembler can merge leading short-term events into the system message
     // containing A. Stage its replacement until every check (including B) passes.
     let opening = messages[open];
@@ -299,7 +299,7 @@ export function applyWindow(d: Draft, body: Record<string, unknown>, messages: L
         tracking.set(d.round, { key: d.key, state: d.proposed });
         if (tracking.size > 100) tracking.delete(tracking.keys().next().value!);
     }
-    return report((d.keep ? "起点及 B 保持" : d.reason + " · B 新建") + "（命中看用量）", true);
+    return report((d.keep ? "沿用当前缓存周期" : d.reason + " · 写入 B") + "（命中看用量）", true);
 }
 export type HistoryDraft = Draft;
 

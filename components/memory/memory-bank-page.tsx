@@ -207,7 +207,7 @@ function HistoryOptions({ config, save }: { config: MemoryConfig; save: (c: Memo
                 <MemorySettingsIcon icon={Archive} color={BINDING_ACCENTS.memory} />
                 <span className="menu-label-group">
                     <span className="menu-label">启用历史缓存 B</span>
-                    <span className="menu-desc">仅适用于 OpenRouter 固定 Anthropic 的 Opus 私聊。需开启 1 小时固定缓存，建窗和换窗会收取写入费。</span>
+                    <span className="menu-desc">（仅在 OpenRouter 固定 Anthropic 官渠的 Opus 5.5 私聊中生效）需开启 1 小时固定缓存。首次建立和重建历史缓存 B 会产生写入费。</span>
                 </span>
                 <Toggle checked={!!config.historyCache} onChange={historyCache => save({ ...config, historyCache })} />
             </label>
@@ -217,14 +217,14 @@ function HistoryOptions({ config, save }: { config: MemoryConfig; save: (c: Memo
                 const g = config[key] ?? (offline ? 2500 : 1500);
                 return <MemorySettingsSliderItem key={key} icon={Users} color={BINDING_ACCENTS.voice}
                     label={(offline ? "线下" : "线上") + "额外空间"} value={g} min={0} max={MEMORY_TOKEN_BUDGET_MAX} step={500}
-                    desc={h > 0 && g > 0 ? "预计 " + h + " – " + (h + g) + "，设为 0 关闭" : "沿用原滑窗"}
+                    desc={h > 0 && g > 0 ? "预计 " + h + " – " + (h + g) + "，设为 0 关闭" : "沿用原滚动截断"}
                     onChange={value => save({ ...config, [key]: value })} />;
             })}
             <label className="menu-item">
                 <MemorySettingsIcon icon={Search} color={BINDING_ACCENTS.embedding} />
                 <span className="menu-label-group">
                     <span className="menu-label">历史诊断</span>
-                    <span className="menu-desc">在后台记录查看窗口变化和各类内容长度。可单独开启，不改变请求。</span>
+                    <span className="menu-desc">在后台记录查看缓存周期变化和各类内容长度。可单独开启，不改变请求。</span>
                 </span>
                 <Toggle checked={!!config.historyObserve} onChange={historyObserve => save({ ...config, historyObserve })} />
             </label>

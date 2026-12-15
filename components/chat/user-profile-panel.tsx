@@ -1,10 +1,12 @@
 "use client";
 
+import { loadProactivePolicy, saveProactivePolicy, type ProactiveKind, type ProactivePolicy } from "@/lib/proactive-api";
 import { CacheDiagnosticsPanel } from "./cache-diagnostics-panel";
 
 import { useState, useEffect, useMemo, type CSSProperties } from "react";
 import CSSSchemeBar from "@/components/ui/css-scheme-picker";
 import {
+    loadApiConfigs,
     loadFollowUpConfig,
     saveFollowUpConfig,
     getDefaultFollowUpConfig,
@@ -533,6 +535,42 @@ function ChatCSSEditor({ onBack }: { onBack: () => void }) {
 /* ══════════════════════════════════════════
    Follow-Up Settings Editor (sub-page)
    ══════════════════════════════════════════ */
+function ProactiveApiSetting({ kind }: { kind: ProactiveKind }) {
+    const [policy, setPolicy] = useState(() => loadProactivePolicy(kind));
+    const apis = loadApiConfigs();
+    const missing = policy.mode === "independent" && !apis.some(api => api.id === policy.apiId);
+    const change = (next: ProactivePolicy) => {
+        saveProactivePolicy(kind, next);
+        setPolicy(next);
+    };
+    return <div className="menu-group">
+        <div className="menu-item">
+            <div className="menu-label-group">
+                <label className="menu-label" htmlFor={kind + "-policy"}>
+                    {kind === "followup" ? "焦虑追发" : "长时间未回复"} · API 与缓存
+                </label>
+                <select id={kind + "-policy"} className="w-full min-h-11 bg-transparent ts-13 text-[var(--c-text)]"
+                    value={policy.mode} onChange={e => change({ ...policy, mode: e.target.value as ProactivePolicy["mode"] })}>
+                    <option value="inherit">跟随各角色私聊 API 和缓存设置</option>
+                    <option value="off">各角色私聊 API · 关闭主动缓存</option>
+                    <option value="independent">统一指定独立 API · 关闭主动缓存</option>
+                </select>
+                {policy.mode === "independent" && <select aria-label="主动消息独立 API"
+                    className="w-full min-h-11 bg-transparent ts-13 text-[var(--c-text)]" value={missing ? "" : policy.apiId}
+                    onChange={e => change({ mode: "independent", apiId: e.target.value })}>
+                    <option value="" disabled>请选择 API 配置</option>
+                    {apis.map(api => <option key={api.id} value={api.id}>{api.name || api.provider} · {api.defaultModel}</option>)}
+                </select>}
+                {missing && <span role="alert" className="menu-desc">未选择有效 API，暂停此类新请求。请先在 API 设置中添加或选择配置。</span>}
+                <span className="menu-desc">（缓存选项仅在 OpenRouter 固定 Anthropic 官渠的 Opus 5.5 私聊中生效）</span>
+                <span className="menu-desc">{policy.mode === "independent" ? "所有角色的此类消息共用所选 API，覆盖各自的私聊绑定。" : "按各角色的私聊绑定选择模型。"}主动消息不使用历史缓存 B。已排期的离线请求可能沿用原配置。</span>
+                {policy.mode !== "inherit" && <span className="menu-desc">Float 不添加缓存断点，普通输入仍会计费。</span>}
+            </div>
+        </div>
+    </div>;
+}
+
+
 function FollowUpSettingsEditor({ onBack }: { onBack: () => void }) {
     const defaults = getDefaultFollowUpConfig();
     const [config, setConfig] = useState<FollowUpConfig>(defaults);
@@ -555,6 +593,7 @@ function FollowUpSettingsEditor({ onBack }: { onBack: () => void }) {
     return (
         <PageShell title="追发设置" onBack={onBack} className="absolute inset-0 z-[100]">
             <div className="page-menu profile-settings-menu">
+                <ProactiveApiSetting kind="followup" />
                 <p className="menu-group-desc mx-2">
                     延迟计算：焦虑值={config.anxietyThreshold} → {config.anxietyMaxDelay}秒，焦虑值=100 → {config.anxietyMinDelay}秒，中间线性插值。焦虑值&lt;{config.anxietyThreshold}时不追发。
                 </p>
@@ -1466,6 +1505,7 @@ function OfflinePushSettingsPage({ onBack }: { onBack: () => void }) {
                     </>
                 )}
                 <p className="menu-group-desc mx-2">定时主动消息</p>
+                {tmMode === "idle" && <ProactiveApiSetting kind="idle_wake" />}
                 <div className="menu-group">
                     <div className="menu-item">
                         <ProfileSettingsIcon icon={Send} color={BINDING_ACCENTS.preset} />

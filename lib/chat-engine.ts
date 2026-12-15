@@ -349,6 +349,7 @@ export type DebugPromptRequestOptions = {
     debugSessionId?: string;
 };
 
+import { proactiveApi } from "./proactive-api";
 import { beginWindow, type WindowJob } from "./history-window";
 type ChatPromptBuildOptions = {
     historyJob?: WindowJob;
@@ -1866,12 +1867,15 @@ export async function buildChatPromptMessages(
     const bindings = loadBindingConfig();
     const activeSlot = resolveBinding(bindings, character.id, resolvedAppId);
 
-    if (!activeSlot.apiConfigId) {
+    const apiConfigs = loadApiConfigs();
+    const bound = apiConfigs.find(c => c.id === activeSlot.apiConfigId);
+    const config = resolvedAppId === "chat" && !session.isGroup && !options?.promptProfile
+        ? proactiveApi(bound, apiConfigs, options?.appTags) : bound;
+    if (!config && !activeSlot.apiConfigId) {
         throw new ChatEngineError(`No API Configuration bound for ${character.name}. Please go to Settings -> Chat to assign one.`);
     }
 
-    const apiConfigs = loadApiConfigs();
-    const config = apiConfigs.find(c => c.id === activeSlot.apiConfigId);
+    if (!config && bound) throw new ChatEngineError("主动消息的独立 API 不可用，请重新选择配置。");
     if (!config) throw new ChatEngineError(`API Configuration not found for ${character.name}.`);
 
     const presets = loadPresets();
