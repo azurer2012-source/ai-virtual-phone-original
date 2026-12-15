@@ -402,6 +402,9 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                 <MomentInlineBilingualText text={fallbackPhotoDescription} defaultExpanded={defaultTranslationExpanded} />
                             </div>
                         </div>
+                        {post.photoGenerationStatus === "failed" && (
+                            <div className="ts-12 text-[var(--c-text)]">配图未完成，可在生图设置查看诊断。重新生成可能再次扣费。</div>
+                        )}
                         {post.photoGenerationStatus === "pending" && (
                             <div className="ts-12 text-[var(--c-icon)] opacity-80">图片生成中…</div>
                         )}
@@ -444,6 +447,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                             ) : (
                                 <div className="chat-generated-image-prompt-empty-hint">该角色未配置参考图</div>
                             )}
+                            <p className="menu-desc">重新提交可能再次扣费，请先核对上次结果。</p>
                             {photoRetryError && <div className="feed-post-photo-retry-error">{photoRetryError}</div>}
                         </div>
                         <div className="modal-footer" data-ui="modal-footer">

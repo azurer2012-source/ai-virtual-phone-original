@@ -344,29 +344,33 @@ async function runImageGeneration(input: ImageGenerationRequest): Promise<{ stat
     const contentType = (res.headers.get("content-type") || "").toLowerCase();
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
-      return { status: 502, body: { error: `生图 API 错误 ${res.status}: ${errText.slice(0, 600)}` } };
+      return { status: 502, body: { upstreamStatus: res.status, error: `生图 API 错误 ${res.status}: ${errText.slice(0, 600)}` } };
     }
 
     if (contentType.startsWith("image/")) {
       const buffer = Buffer.from(await res.arrayBuffer());
-      return { status: 200, body: { b64: buffer.toString("base64"), mimeType: contentType } };
+      return { status: 200, body: { source: "image", upstreamStatus: res.status, b64: buffer.toString("base64"), mimeType: contentType } };
     }
 
     const json = await res.json();
     const extracted = extractFromObject(json);
     if (!extracted) {
-      return { status: 502, body: { error: `生图 API 返回中没有找到图片字段：${JSON.stringify(Object.keys(json || {})).slice(0, 200)}` } };
+      return { status: 502, body: { upstreamStatus: res.status, error: `生图 API 返回中没有找到图片字段：${JSON.stringify(Object.keys(json || {})).slice(0, 200)}` } };
     }
 
     if (extracted.kind === "url") {
-      const downloaded = await fetchImageUrl(extracted.url);
-      return { status: 200, body: { ...downloaded, revisedPrompt: extracted.revisedPrompt } };
+      try {
+        const downloaded = await fetchImageUrl(extracted.url);
+        return { status: 200, body: { ...downloaded, source: "url", upstreamStatus: res.status, revisedPrompt: extracted.revisedPrompt } };
+      } catch {
+        return { status: 502, body: { source: "url", upstreamStatus: res.status, error: "上游已返回图片链接，但下载失败，请勿重复提交" } };
+      }
     }
 
     return {
       status: 200,
       body: {
-        b64: extracted.b64,
+        source: "base64", upstreamStatus: res.status, b64: extracted.b64,
         mimeType: extracted.mimeType || "image/png",
         revisedPrompt: extracted.revisedPrompt,
       },

@@ -1,7 +1,6 @@
-import { saveChatImageToIndexedDB } from "./chat-asset-storage";
+import { runMomentPhoto } from "./moment-photo";
 import { syncChatGeneratedImagePromptText, updateChatMessage, type ChatMessage } from "./chat-storage";
 import { generatedImageFilename, generateImageFromConfiguredApi } from "./image-generation-service";
-import { updateMomentPost } from "./moments-storage";
 import type { MomentPost } from "./moments-types";
 
 function errorToMessage(error: unknown): string {
@@ -13,11 +12,6 @@ function dispatchChatMessagesUpdated(sessionId: string, message: ChatMessage): v
     window.dispatchEvent(new CustomEvent("chat-messages-updated", {
         detail: { sessionId, message },
     }));
-}
-
-function dispatchMomentsUpdated(): void {
-    if (typeof window === "undefined") return;
-    window.dispatchEvent(new CustomEvent("moments-updated"));
 }
 
 export function createPendingChatGeneratedImageData(
@@ -143,43 +137,5 @@ export async function retryMomentGeneratedPhoto(
         ? useReferenceImage
         : (post.photoUseReferenceImage === true);
 
-    // 同聊天：重试先置 pending 并广播，卡片立刻显示"图片生成中…"；成功/失败都会再写状态。
-    updateMomentPost(post.id, {
-        photoDescription: description,
-        photoUseReferenceImage: effectiveUseReference,
-        photoGenerationStatus: "pending",
-        photoGenerationError: undefined,
-    });
-    dispatchMomentsUpdated();
-
-    try {
-        const generated = await generateImageFromConfiguredApi({
-            description,
-            characterId: post.authorType === "character" ? post.authorId : undefined,
-            useReferenceImage: effectiveUseReference,
-        });
-        if (!generated) throw new Error("生图配置未启用或不完整");
-
-        const assetId = await saveChatImageToIndexedDB(generated.blob);
-        const updated = updateMomentPost(post.id, {
-            photoUrl: `asset://${assetId}`,
-            photoDescription: description,
-            photoUseReferenceImage: effectiveUseReference,
-            photoGenerationStatus: "generated",
-            photoGenerationPrompt: generated.prompt,
-            photoGenerationError: undefined,
-        });
-        if (!updated) throw new Error("原朋友圈不存在，无法替换图片");
-        dispatchMomentsUpdated();
-        return updated;
-    } catch (error) {
-        updateMomentPost(post.id, {
-            photoDescription: description,
-            photoUseReferenceImage: effectiveUseReference,
-            photoGenerationStatus: "failed",
-            photoGenerationError: errorToMessage(error),
-        });
-        dispatchMomentsUpdated();
-        throw error;
-    }
+    return runMomentPhoto(post, description, effectiveUseReference, true);
 }

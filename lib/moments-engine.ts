@@ -23,7 +23,6 @@ import {
     addPendingReaction,
     removePendingReaction,
     loadMomentsConfig,
-    updateMomentPost,
 } from "./moments-storage";
 import type { MomentPost, MomentComment, PendingReaction } from "./moments-types";
 import {
@@ -52,9 +51,8 @@ import { bgSetInterval } from "./bg-timer";
 import { sendBrowserNotification } from "./browser-notification";
 import { buildTwoLevelMomentThreads } from "./moments-comment-threading";
 import { DEFAULT_MOMENTS_BILINGUAL_PROMPT, resolveBilingualPrompt } from "./bilingual-prompt-defaults";
-import { generateImageFromConfiguredApi } from "./image-generation-service";
-import { isAbortError, throwIfAborted } from "./abort-utils";
-import { getChatImageFromIndexedDB, saveChatImageToIndexedDB } from "./chat-asset-storage";
+import { runMomentPhoto } from "./moment-photo";
+import { getChatImageFromIndexedDB } from "./chat-asset-storage";
 import {
     getVisibleMomentCommentsForCharacter,
     getVisibleMomentLikesForCharacter,
@@ -1189,22 +1187,13 @@ export function attachMomentPhotoInBackground(
     signal?: AbortSignal,
 ): void {
     void (async () => {
-        let photoUrl: string | undefined;
-        let errorMessage: string | undefined;
-        let aborted = false;
+        const post = loadMomentPosts().find(p => p.id === postId);
+        if (!post) return;
         try {
-            photoUrl = await generateMomentPhotoUrl(description, characterId, useReferenceImage, signal);
+            await runMomentPhoto(post, description, useReferenceImage, false, signal);
         } catch (error) {
-            aborted = isAbortError(error);
-            errorMessage = error instanceof Error ? error.message : String(error);
+            if (!signal?.aborted) dispatchMomentPhotoGenerationFailed(error instanceof Error ? error.message : "配图未完成");
         }
-        const reason = errorMessage || "生图配置未启用或生成失败";
-        updateMomentPost(postId, photoUrl
-            ? { photoUrl, photoGenerationStatus: "generated", photoGenerationError: undefined }
-            : { photoGenerationStatus: "failed", photoGenerationError: reason });
-        dispatchMomentsUpdated();
-        // 失败时只在当下弹一次提示（卡片上不再挂红字），中断不算失败
-        if (!photoUrl && !aborted) dispatchMomentPhotoGenerationFailed(reason);
     })();
 }
 
@@ -1213,32 +1202,6 @@ export const MOMENT_PHOTO_GENERATION_FAILED_EVENT = "moment-photo-generation-fai
 function dispatchMomentPhotoGenerationFailed(message: string): void {
     if (typeof window === "undefined") return;
     window.dispatchEvent(new CustomEvent(MOMENT_PHOTO_GENERATION_FAILED_EVENT, { detail: { message } }));
-}
-
-export async function generateMomentPhotoUrl(
-    description: string,
-    characterId: string,
-    useReferenceImage: boolean,
-    signal?: AbortSignal,
-): Promise<string | undefined> {
-    try {
-        throwIfAborted(signal);
-        const generated = await generateImageFromConfiguredApi({
-            description,
-            characterId,
-            useReferenceImage,
-            signal,
-        });
-        throwIfAborted(signal);
-        if (!generated) return undefined;
-        const assetId = await saveChatImageToIndexedDB(generated.blob);
-        throwIfAborted(signal);
-        return `asset://${assetId}`;
-    } catch (error) {
-        if (isAbortError(error)) throw error;
-        console.warn("[Moments] Image generation failed:", error);
-        return undefined;
-    }
 }
 
 function getUserName(characterId?: string): string {

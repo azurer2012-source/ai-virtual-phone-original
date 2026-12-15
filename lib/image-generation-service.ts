@@ -1,3 +1,4 @@
+import type { PhotoTrace } from "./moment-photo-log";
 import type { ImageGenerationSettings, NovelAiPreset } from "./settings-types";
 import { loadImageGenerationSettings, DEFAULT_NOVELAI_PRESET } from "./settings-storage";
 import JSZip from "jszip";
@@ -236,8 +237,9 @@ async function fetchImageUrlAsBase64(url: string, signal?: AbortSignal): Promise
   return { b64: cleaned.b64, mimeType: cleaned.mimeType || blob.type || "image/png" };
 }
 
-async function parseImageGenerationResponse(res: Response, signal?: AbortSignal): Promise<ImageGenerationApiResponse> {
+async function parseImageGenerationResponse(res: Response, signal?: AbortSignal, trace?: PhotoTrace): Promise<ImageGenerationApiResponse> {
   throwIfAborted(signal);
+  trace?.("接收响应", res.status);
   const contentType = (res.headers.get("content-type") || "").toLowerCase();
   if (!res.ok) {
     const text = await res.text().catch(() => "");
@@ -245,6 +247,7 @@ async function parseImageGenerationResponse(res: Response, signal?: AbortSignal)
   }
 
   if (contentType.startsWith("image/")) {
+    trace?.("图片响应");
     const blob = await res.blob();
     throwIfAborted(signal);
     const dataUrl = await blobToDataUrl(blob);
@@ -260,10 +263,12 @@ async function parseImageGenerationResponse(res: Response, signal?: AbortSignal)
   }
 
   if (extracted.kind === "url") {
+    trace?.("下载图片 URL");
     const downloaded = await fetchImageUrlAsBase64(extracted.url, signal);
     return { ...downloaded, revisedPrompt: extracted.revisedPrompt };
   }
 
+  trace?.("Base64 响应");
   return {
     b64: extracted.b64,
     mimeType: extracted.mimeType || "image/png",
@@ -321,6 +326,7 @@ export async function fetchImageGenerationModels(settings: Pick<ImageGenerationS
 export const IMAGE_GEN_PROXY_URL = (process.env.NEXT_PUBLIC_IMAGE_GEN_PROXY_URL || "").trim().replace(/\/+$/, "");
 
 async function generateImageDirect(params: {
+  trace?: PhotoTrace;
   settings: ImageGenerationSettings;
   prompt: string;
   referenceImageDataUrl: string | null;
@@ -363,7 +369,8 @@ async function generateImageDirect(params: {
   if (signal) signal.addEventListener("abort", onOuterAbort, { once: true });
   const totalTimer = setTimeout(() => controller.abort(), 360_000);
   try {
-    return await parseImageGenerationResponse(await fetch(url, { method: "POST", headers, body, signal: controller.signal }), signal);
+    params.trace?.(proxyBaseUrl ? "专用代理提交" : "浏览器直连提交");
+    return await parseImageGenerationResponse(await fetch(url, { method: "POST", headers, body, signal: controller.signal }), controller.signal, params.trace);
   } catch (error) {
     if (controller.signal.aborted && !signal?.aborted) {
       throw new Error(proxyBaseUrl ? "生图代理超时（360 秒未返回）" : "生图请求超时（360 秒未返回）");
@@ -382,13 +389,9 @@ async function generateImageDirect(params: {
 // 不做隐藏回落(不再兜底到 Netlify 函数,那会消耗站点额度且有 60s 上限)。
 // 常量未配置时保留旧的 Netlify 心跳流式路由(自部署无 Worker 的场景)。
 //
-// Netlify 心跳路由是站点额度的最大计算开销之一(每张图占用函数 30~120s),而不少
-// 选了「服务端转发」的用户,其生图 API 其实允许跨域。因此走 Netlify 前先试一次
-// 浏览器直连:直连因 CORS 失败(预检被拒,真实请求未发出,上游不会计费)才回落
-// 到服务端,并按 baseUrl 记住失败结果,本次会话内不再重复探测。
-const directCorsFailedBaseUrls = new Set<string>();
-
+// A failed response or download does not prove that the upstream POST failed. Never replay it.
 async function generateImageViaServerOrProxy(params: {
+  trace?: PhotoTrace;
   settings: ImageGenerationSettings;
   prompt: string;
   referenceImageDataUrl: string | null;
@@ -405,23 +408,11 @@ async function generateImageViaServerOrProxy(params: {
       throw error;
     }
   }
-  const baseUrlKey = normalizeBaseUrl(params.settings.baseUrl);
-  if (!directCorsFailedBaseUrls.has(baseUrlKey)) {
-    try {
-      return await generateImageDirect(params);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      // 只有连接层失败(CORS/断网)才回落;API 自身的错误(密钥无效、余额不足等)
-      // 说明直连是通的,换服务端转发也会得到同样错误,直接抛出避免重复计费。
-      if (!message.includes("浏览器直连失败")) throw error;
-      throwIfAborted(params.signal);
-      directCorsFailedBaseUrls.add(baseUrlKey);
-    }
-  }
   return generateImageViaServer(params);
 }
 
 async function generateImageViaServer(params: {
+  trace?: PhotoTrace;
   settings: ImageGenerationSettings;
   prompt: string;
   referenceImageDataUrl: string | null;
@@ -438,6 +429,7 @@ async function generateImageViaServer(params: {
   try {
     // x-stream-heartbeat:服务端以心跳流响应,真正的结果附在流末尾的 @@RESULT@@ 标记后。
     // 避免托管平台对缓冲响应的 10~26s 超时把慢生图(30~120s)掐成 504。
+    params.trace?.("站点服务端提交");
     const res = await fetch("/api/image-generation", {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-stream-heartbeat": "1" },
@@ -454,7 +446,8 @@ async function generateImageViaServer(params: {
     });
     throwIfAborted(signal);
 
-    type ServerImagePayload = { httpStatus?: number; b64?: string; mimeType?: string; revisedPrompt?: string; error?: string };
+    params.trace?.("收到站点响应头", res.status);
+    type ServerImagePayload = { source?: string; upstreamStatus?: number; httpStatus?: number; b64?: string; mimeType?: string; revisedPrompt?: string; error?: string };
     const contentType = (res.headers.get("content-type") || "").toLowerCase();
     let data: ServerImagePayload;
     if (contentType.includes("text/plain")) {
@@ -491,17 +484,18 @@ async function generateImageViaServer(params: {
         throw new Error("生图请求失败（流式结果解析出错）");
       }
       throwIfAborted(signal);
-      if (data.error || !data.b64) {
-        throw new Error(data.error || `生图请求失败 ${data.httpStatus ?? res.status}`);
-      }
+
     } else {
       // 非流式回退(旧服务端等)
       data = await res.json().catch(() => ({})) as ServerImagePayload;
       throwIfAborted(signal);
-      if (!res.ok || data.error || !data.b64) {
-        throw new Error(data.error || `生图请求失败 ${res.status}`);
-      }
     }
+    if (data.upstreamStatus) params.trace?.("上游响应", data.upstreamStatus);
+    if (!res.ok || data.error || !data.b64 || (data.httpStatus ?? 200) >= 400) {
+      params.trace?.(data.source === "url" ? "图片下载失败" : "服务端未返回图片", data.httpStatus ?? res.status);
+      throw new Error(data.error || `生图请求失败 ${data.httpStatus ?? res.status}`);
+    }
+    params.trace?.(data.source === "url" ? "URL 图片已下载" : data.source === "image" ? "图片响应" : "Base64 响应", data.httpStatus ?? res.status);
     return { b64: data.b64, mimeType: data.mimeType, revisedPrompt: data.revisedPrompt };
   } finally {
     clearTimeout(totalTimer);
@@ -724,13 +718,25 @@ export async function fetchNovelAiModels(apiKey: string): Promise<string[]> {
   }
 }
 
-export async function generateImageFromConfiguredApi(params: {
+type ImageRequest = {
+  trace?: PhotoTrace;
   description: string;
   characterId?: string;
   useReferenceImage?: boolean;
   settings?: ImageGenerationSettings;
   signal?: AbortSignal;
-}): Promise<ImageGenerationResult | null> {
+};
+
+export async function generateImageFromConfiguredApi(params: ImageRequest): Promise<ImageGenerationResult | null> {
+  const result = await generateImageAsset(params);
+  if (!result) return null;
+  const mediaRef = await storeMediaBlob(result.blob, result.mimeType, "image");
+  throwIfAborted(params.signal);
+  return { ...result, mediaRef };
+}
+
+// Moments store a theme asset directly. Avoid a second copy in the chat media cache.
+export async function generateImageAsset(params: ImageRequest): Promise<Omit<ImageGenerationResult, "mediaRef"> | null> {
   const settings = params.settings ?? loadImageGenerationSettings();
   if (!settings.enabled) return null;
 
@@ -752,18 +758,17 @@ export async function generateImageFromConfiguredApi(params: {
     if (description) positiveParts.push(description);
     const fullPrompt = positiveParts.join(", ");
 
+    params.trace?.(settings.requestMode === "direct" ? "NovelAI 直连" : "NovelAI 转发");
     const data = settings.requestMode === "direct"
       ? await generateNovelAiDirect({ apiKey: naiApiKey, preset: activePreset, prompt: fullPrompt, signal: params.signal })
       : await generateNovelAiViaServer({ apiKey: naiApiKey, preset: activePreset, prompt: fullPrompt, signal: params.signal });
 
     throwIfAborted(params.signal);
     const mimeType = data.mimeType || "image/png";
+    params.trace?.("解码图片");
     const blob = base64ToBlob(data.b64, mimeType);
     throwIfAborted(params.signal);
-    const mediaRef = await storeMediaBlob(blob, mimeType, "image");
-    throwIfAborted(params.signal);
     return {
-      mediaRef,
       dataUrl: `data:${mimeType};base64,${data.b64}`,
       blob,
       mimeType,
@@ -791,17 +796,15 @@ export async function generateImageFromConfiguredApi(params: {
   const prompt = mergePrompt(description, openaiSettings.extraPrompt);
 
   const data = openaiSettings.requestMode === "direct"
-    ? await generateImageDirect({ settings: openaiSettings, prompt, referenceImageDataUrl, signal: params.signal })
-    : await generateImageViaServerOrProxy({ settings: openaiSettings, prompt, referenceImageDataUrl, signal: params.signal });
+    ? await generateImageDirect({ settings: openaiSettings, prompt, referenceImageDataUrl, signal: params.signal, trace: params.trace })
+    : await generateImageViaServerOrProxy({ settings: openaiSettings, prompt, referenceImageDataUrl, signal: params.signal, trace: params.trace });
 
   throwIfAborted(params.signal);
   const mimeType = data.mimeType || "image/png";
+  params.trace?.("解码图片");
   const blob = base64ToBlob(data.b64, mimeType);
   throwIfAborted(params.signal);
-  const mediaRef = await storeMediaBlob(blob, mimeType, "image");
-  throwIfAborted(params.signal);
   return {
-    mediaRef,
     dataUrl: `data:${mimeType};base64,${data.b64}`,
     blob,
     mimeType,

@@ -8,6 +8,7 @@ import { DEFAULT_MOMENTS_BILINGUAL_PROMPT } from "./bilingual-prompt-defaults";
 import { canCharacterSeeMomentPost, getVisibleMomentCommentsForCharacter } from "./character-world-storage";
 import {
     initMomentsDb,
+    momentsDb,
     dbPutPost,
     dbDeletePost,
     dbReplacePosts,
@@ -125,6 +126,18 @@ export function updateMomentPost(postId: string, patch: Partial<MomentPost>): Mo
     _postsCache = [...posts];
     _postsCache[idx] = updated;
     dbPutPost(updated);
+    return updated;
+}
+
+// Wait for the photo patch to commit. Preserve likes or edits made during generation.
+export async function persistMomentPhoto(id: string, patch: Partial<MomentPost>): Promise<MomentPost> {
+    if (!await momentsDb.posts.update(id, patch)) throw new Error("帖子不存在");
+    const posts = loadMomentPosts();
+    const index = posts.findIndex(post => post.id === id);
+    if (index < 0) throw new Error("帖子已删除");
+    const updated = { ...posts[index], ...patch, id };
+    _postsCache = [...posts];
+    _postsCache[index] = updated;
     return updated;
 }
 
