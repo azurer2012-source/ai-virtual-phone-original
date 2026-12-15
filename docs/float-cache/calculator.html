@@ -1,0 +1,30 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Float · 私聊账单复算</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f4ee;color:#183f39;font:16px/1.6 system-ui,sans-serif}main{max-width:800px;margin:auto;padding:5vh 5vw}small{letter-spacing:.12em}h1{margin:.2em 0;font-size:clamp(25px,5vw,36px)}p{color:#52655e;font-size:14px}select,input{width:100%;font:inherit;color:inherit;border:1px solid #c8d3cb;border-radius:9px;background:#fff;padding:10px;min-width:0}label{font-size:14px;min-width:0}input{margin-top:5px;font:17px/1.5 monospace}section,output{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:20px 0}output{background:#164c42;color:#fff;border-radius:16px;padding:20px;font-size:13px}strong{display:block;font-size:clamp(19px,4vw,28px);font-variant-numeric:tabular-nums}meter{width:100%;height:18px;accent-color:#247961}#error{color:#a03921}hr{border:0;border-top:1px solid #ccd6cd;margin:24px 0}
+</style><main><small>FLOAT　/　离线工具　01</small><h1>一轮聊天花了多少？</h1>
+<p>选择样本或直接修改数字。数据只在本页计算，不上传、不保存。刷新会恢复样本。</p>
+<select id="sample" aria-label="账单样本"><option>线上两段合计 · 13 次请求</option><option>线上第一周期 · 含冷启动</option><option>线上第二周期 · 前 5 轮</option><option>线下片段 · 含工具后续</option><option>自填账单</option></select>
+<section id="fields"></section><div id="error" role="alert"></div>
+<output aria-live="polite" id="result"></output>
+<label>读取占总输入的比例<meter id="bar" min="0" max="1"></meter></label>
+<hr><p>一轮可以包含多次模型请求。费用要把工具后续、冷启动和重建 B 都算进去。输入已含读取和写入，输出已含思考。若后台只给普通输入，请先加上读取和写入。</p><p>综合单价按输入与输出合计计算。若用量字段缺失，请先核对账单，避免把未知当作零。这个工具不推算未发生的请求。</p></main>
+<script>
+const rows=[[12,682080,571249,60732,4957,0.8996418],[7,371855,285054,47509,2738,0.6490108],[5,310225,286195,13223,2219,0.250631],[3,224921,202377,16515,2253,0.2417714],["","","","","",""]];
+const el=id=>document.getElementById(id);
+const inputs=["聊天轮数","总输入 tokens","缓存读取 tokens","缓存写入 tokens","总输出 tokens","实际费用（美元）"].map((name,k)=>{
+ const label=document.createElement("label"),i=document.createElement("input");label.textContent=name;i.type="number";i.min=0;i.step=k===5?"any":"1";label.append(i);el("fields").append(label);i.oninput=()=>{el("sample").selectedIndex=4;update()};return i
+});
+function calc([n,i,r,w,o,c]){
+ if(![n,i,r,w,o].every(Number.isSafeInteger)||![n,i,r,w,o,c].every(v=>Number.isFinite(v)&&v>=0)||!n||!i||r+w>i)return null;
+ return [c/n,r/i,c*1e6/(i+o),i-r-w]
+}
+function update(){
+ const v=calc(inputs.map(i=>i.valueAsNumber)),out=el("result");out.replaceChildren();out.style.display=v?"grid":"none";el("bar").value=v?v[1]:0;
+ el("error").textContent=v?"":"请填齐非负数。轮数和总输入须大于零，读取与写入之和不能超过总输入。";if(!v)return;
+ const values=["$"+v[0].toFixed(4),(v[1]*100).toFixed(1)+"%","$"+v[2].toFixed(3),v[3].toLocaleString()];
+ ["平均每轮","读取占比","每百万总 tokens","普通输入 tokens"].forEach((name,i)=>{const cell=document.createElement("div"),b=document.createElement("strong");cell.textContent=name;b.textContent=values[i];cell.append(b);out.append(cell)})
+}
+function fill(){inputs.forEach((i,k)=>i.value=rows[el("sample").selectedIndex][k]);update()}
+el("sample").onchange=fill;fill()
+</script></html>
+
