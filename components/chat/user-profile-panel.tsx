@@ -543,29 +543,62 @@ function ProactiveApiSetting({ kind }: { kind: ProactiveKind }) {
         saveProactivePolicy(kind, next);
         setPolicy(next);
     };
-    return <div className="menu-group">
-        <div className="menu-item">
+    const choices = [
+        ["inherit", "跟随角色私聊", "沿用各角色的私聊 API 和固定缓存设置"],
+        ["off", "仅沿用私聊 API", "各角色使用自己的私聊 API，关闭主动缓存"],
+        ["independent", "统一使用独立 API", "所有角色共用下方配置，关闭主动缓存"],
+    ] as const;
+    const row = "flex min-h-11 cursor-pointer items-center gap-3 px-4 py-3";
+    const radio = "h-4 w-4 shrink-0 accent-[var(--c-text-title)]";
+    return <div className="menu-group [overflow-wrap:anywhere]">
+        <div className="menu-item" style={{ cursor: "default" }}>
+            <ProfileSettingsIcon icon={SlidersHorizontal} color={BINDING_ACCENTS.preset} />
             <div className="menu-label-group">
-                <label className="menu-label" htmlFor={kind + "-policy"}>
+                <span className="menu-label" id={kind + "-policy"}>
                     {kind === "followup" ? "焦虑追发" : "长时间未回复"} · API 与缓存
-                </label>
-                <select id={kind + "-policy"} className="w-full min-h-11 bg-transparent ts-13 text-[var(--c-text)]"
-                    value={policy.mode} onChange={e => change({ ...policy, mode: e.target.value as ProactivePolicy["mode"] })}>
-                    <option value="inherit">跟随各角色私聊 API 和缓存设置</option>
-                    <option value="off">各角色私聊 API · 关闭主动缓存</option>
-                    <option value="independent">统一指定独立 API · 关闭主动缓存</option>
-                </select>
-                {policy.mode === "independent" && <select aria-label="主动消息独立 API"
-                    className="w-full min-h-11 bg-transparent ts-13 text-[var(--c-text)]" value={missing ? "" : policy.apiId}
-                    onChange={e => change({ mode: "independent", apiId: e.target.value })}>
-                    <option value="" disabled>请选择 API 配置</option>
-                    {apis.map(api => <option key={api.id} value={api.id}>{api.name || api.provider} · {api.defaultModel}</option>)}
-                </select>}
-                {missing && <span role="alert" className="menu-desc">未选择有效 API，暂停此类新请求。请先在 API 设置中添加或选择配置。</span>}
-                <span className="menu-desc">（缓存选项仅在 OpenRouter 固定 Anthropic 官渠的 Opus 5.5 私聊中生效）</span>
-                <span className="menu-desc">{policy.mode === "independent" ? "所有角色的此类消息共用所选 API，覆盖各自的私聊绑定。" : "按各角色的私聊绑定选择模型。"}主动消息不使用历史缓存 B。已排期的离线请求可能沿用原配置。</span>
-                {policy.mode !== "inherit" && <span className="menu-desc">Float 不添加缓存断点，普通输入仍会计费。</span>}
+                </span>
+                <span className="menu-desc">主动消息不使用历史缓存 B</span>
             </div>
+        </div>
+        <div role="radiogroup" aria-labelledby={kind + "-policy"}>
+            {choices.map(([mode, title, hint]) => (
+                <label key={mode} className={row}>
+                    <input type="radio" className={radio} name={kind + "-mode"} value={mode}
+                        checked={policy.mode === mode} onChange={() => change({ ...policy, mode })} />
+                    <span className="menu-label-group">
+                        <span className="menu-label">{title}</span>
+                        <span className="menu-desc">{hint}</span>
+                    </span>
+                </label>
+            ))}
+        </div>
+        {policy.mode === "independent" && (
+            <div className="mx-4 mb-3 rounded-xl bg-[var(--c-bg)] py-3">
+                <div className="px-4">
+                    <span className="menu-label" id={kind + "-api"}>独立 API 配置</span>
+                    {missing && <span role="alert" className="menu-desc">
+                        暂停此类新请求。{apis.length ? "请在下方选择有效配置。" : "请先在 API 设置中添加配置。"}
+                    </span>}
+                </div>
+                {apis.length > 0 && <div role="radiogroup" aria-labelledby={kind + "-api"}>
+                    {apis.map(api => (
+                        <label key={api.id} className={row}>
+                            <input type="radio" name={kind + "-api-choice"} value={api.id} className={radio}
+                                checked={policy.apiId === api.id}
+                                onChange={() => change({ mode: "independent", apiId: api.id })} />
+                            <span className="menu-label-group">
+                                <span className="menu-label">{api.name || api.provider}</span>
+                                <span className="menu-desc">{api.defaultModel}</span>
+                            </span>
+                        </label>
+                    ))}
+                </div>}
+            </div>
+        )}
+        <div className="px-4 pb-4 pt-1">
+            <span className="menu-desc">固定缓存仅适用于 OpenRouter 固定 Anthropic 官渠的 Opus 5.5 私聊。</span>
+            {policy.mode !== "inherit" && <span className="menu-desc">Float 不添加缓存断点，普通输入仍会计费。</span>}
+            <span className="menu-desc">已排期的离线请求可能沿用原配置。</span>
         </div>
     </div>;
 }
