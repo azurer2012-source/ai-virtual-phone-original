@@ -42,24 +42,29 @@ global.fetch=async(url,opts)=>{requests.push([url,opts.method||"GET"]);return re
 const success=()=>new Response(' @@RESULT@@{"httpStatus":200,"b64":"YWJj","source":"base64","upstreamStatus":200}');
 async function checkPostTasks() {
     const engine = fs.readFileSync("lib/moments-engine.ts","utf8");
+    const source = ts.createSourceFile("moments-engine.ts", engine, ts.ScriptTarget.Latest);
     const extract = name => {
-        const start = engine.indexOf("async function "+name+"(");
-        assert.ok(start >= 0);
-        return engine.slice(start,engine.indexOf("\n}",start)+2);
+        const fn = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+        assert.ok(fn, name);
+        return fn.getText(source).replace(/^export /, "");
     };
-    const tasks=[], photos=[];
+    const tasks=[], photos=[], dispatched=[];
+    const {parseActionTags}=load("action-parser");
+    const parseMomentPostResponse=new Function(ts.transpileModule(
+        extract("parseMomentPostResponse"),
+        {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText+";return parseMomentPostResponse")();
     let scenario="ok", calls=0, stored=0;
     const noop=()=>{};
     class ChatEngineError extends Error { details={httpStatus:429}; }
     const mocks={
         ChatEngineError, console:{warn:noop}, updateScheduleAfterPost:noop,
-        resolveAssemblerInput:async()=>({input:{},apiConfig:{},character:{name:"private-name"}}),
-        assemblePromptPayload:()=>[], parseActionTags:cleanText=>({cleanText,actions:[]}),
-        parseMomentPostResponse:content=>scenario==="invalid"?null:{content,photoDescription:"private-photo"},
+        resolveAssemblerInput:async()=>scenario==="missing_character"?null:({input:{},apiConfig:scenario==="missing_api"?null:{},character:{name:"private-name"}}),
+        assemblePromptPayload:()=>[], parseActionTags, parseMomentPostResponse, dispatchActions:async actions=>dispatched.push(...actions),
         sendLLMRequest:async(...args)=>{
             args.at(-1).momentTask.requestId="req-"+(++calls);
             if(scenario==="fail") throw new ChatEngineError("hidden-key");
-            return "private-body";
+            if(scenario==="tagged") return "[朋友圈]测试[照片：private-photo][/朋友圈][消息]hello[/消息]";
+            return scenario==="invalid"?" ":"private-body[照片：private-photo]";
         },
         findRecentDuplicateMomentPost:()=>scenario==="duplicate",loadChatContacts:()=>[],
         addMomentPost:()=>({id:"p"+(++stored)}),attachMomentPhotoInBackground:id=>photos.push(id),
@@ -79,6 +84,14 @@ async function checkPostTasks() {
     assert.equal(tasks[1].postId,"p2");
     assert.equal(tasks[4].http,429);
     assert.equal(tasks[4].requestId,"req-5");
+    for(scenario of ["tagged","missing_character","missing_api"]) await trigger("a");
+    assert.equal(tasks[5].state,"published");
+    assert.equal(tasks[5].postId,"p3");
+    assert.equal(stored,3);
+    assert.equal(calls,6);
+    assert.deepEqual(photos,["p1","p2","p3"]);
+    assert.deepEqual(dispatched.map(a=>a.type),["消息"]);
+    assert.deepEqual(tasks.slice(6).map(t=>t.preparationReason),["missing_character","missing_api"]);
     assert.doesNotMatch(JSON.stringify(tasks),/private-|hidden-key/);
 }
 (async()=>{
@@ -153,6 +166,6 @@ async function checkPostTasks() {
     assert.equal(requests.length,1);
     assert.match(requests[0][0],/^https:\/\/proxy\.invalid/);
     log.clearPhotoLogs(); assert.equal(log.photoLogs().length,0);
-    console.log("PASS scheduled/immediate post linkage, duplicate, invalid, HTTP 429, single POST, proxy, direct download failure, broken stream, concurrent retry, asset reuse, chat compatibility and log privacy");
+    console.log("PASS tagged post and side actions, missing character/API, scheduled/immediate post linkage, duplicate, invalid, HTTP 429, single POST, proxy, direct download failure, broken stream, concurrent retry, asset reuse, chat compatibility and log privacy");
 })().catch(e=>{console.error(e);process.exitCode=1});
 

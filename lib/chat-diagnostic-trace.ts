@@ -330,6 +330,7 @@ export function rememberToolResultStep(result: object, stepId: string) {
 export type ChatDiagnosticTrace = ReturnType<typeof startChatDiagnostic>;
 
 export type MomentPostTask = {
+    preparationReason?: "missing_character" | "missing_api";
     id: string;
     at: number;
     characterId: string;

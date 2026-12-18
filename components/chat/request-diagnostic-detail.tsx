@@ -86,7 +86,7 @@ export function RequestDiagnosticDetail({ step, snapshot, initial, onOpenLog }: 
                 查看底层日志（提示词与响应）
             </button> : null}
             {body ? <details>
-                <summary>实际提交的请求体</summary>
+                <summary>技术详情 · 原始请求 JSON</summary>
                 <p>请求编号 {requestId}</p>
                 <pre className="whitespace-pre-wrap break-all">{body}</pre>
             </details> : log || messages ? null : <p>{snapshot?.bodyReleased || step.bodyRetention === "over_budget"

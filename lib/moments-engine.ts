@@ -297,10 +297,11 @@ async function triggerAIPost(characterId: string, trigger: MomentPostTask["trigg
     updateScheduleAfterPost(characterId);
     try {
         const resolved = await resolveAssemblerInput(characterId, "post");
-        if (!resolved) return;
+        if (!resolved) { task.preparationReason = "missing_character"; return; }
 
         const { input, apiConfig, preset, character } = resolved;
         if (!apiConfig) {
+            task.preparationReason = "missing_api";
             console.warn("[Moments] No API config for", character.name);
             return;
         }
@@ -331,7 +332,10 @@ async function triggerAIPost(characterId: string, trigger: MomentPostTask["trigg
         if (!responseText) return;
 
         // Extract cross-engine actions before moments-specific parsing
-        const { cleanText: postText, actions } = parseActionTags(responseText);
+        const { cleanText, actions } = parseActionTags(responseText);
+        // The scheduled/immediate task owns the main post and its saved ID.
+        const main = actions.findIndex(action => action.type === "朋友圈" && !action.actor);
+        const postText = main < 0 ? cleanText : actions.splice(main, 1)[0].content;
         if (actions.length > 0) {
             dispatchActions(actions, { characterId, sourceEngine: "moments" })
                 .catch(err => console.warn("[Moments] Action dispatch failed:", err));

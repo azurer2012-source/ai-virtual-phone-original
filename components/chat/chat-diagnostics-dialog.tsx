@@ -7,7 +7,7 @@ import { getCacheDiagnostics, getOpusLedger } from "@/lib/cache-diagnostics";
 import { loadMcpDiagnostics } from "@/lib/mcp-diagnostics";
 import { loadImageDiagnostics, type ImageDiagnostic, type ImageDiagnosticTarget } from "@/lib/image-diagnostics";
 import { CacheDiagnosticsPanel } from "./cache-diagnostics-panel";
-import { failedStep, roundIssues, unresolvedImages } from "@/lib/diagnostic-issues";
+import { failedStep, linkedRetry, roundIssues, unresolvedImages } from "@/lib/diagnostic-issues";
 import { MemoryDetail, RequestDiagnosticDetail } from "./request-diagnostic-detail";
 import { ApiLogEntry } from "./api-log-entry";
 import { getApiLogs } from "@/lib/api-log-store";
@@ -319,7 +319,10 @@ export function ChatDiagnosticsDialog({ inline = false, away = false, sessionId,
         const activeRequest = round.steps.find(step => step.id === selectedRequestId);
         const key = issue ? round.id + ":" + (first?.id ?? "round") : round.id;
         const action = section === "tools" && first ? toolName(first) : proactive ? proactiveLabels[proactive.kind] : first ? "模型请求" : "本轮回复";
-        const result = first?.ob ? obLabels[first.ob.state] : labels[first?.result ?? round.outcome] || "结果未确认";
+        const retry = first && linkedRetry(round.id, first, tasks);
+        const result = retry ? retryLabels[retry.state]
+            : first?.ob?.state === "queued" ? "已安排重试，结果未确认"
+            : first?.ob ? obLabels[first.ob.state] : labels[first?.result ?? round.outcome] || "结果未确认";
         return <details key={key} data-record={key} open={(!issue && activeRequest !== undefined) || undefined} className="chat-diagnostics-entry" onToggle={event => {
             if ((section === "proactive" || issue) && event.target === event.currentTarget && event.currentTarget.open && isUnreadProactiveFailure(round)) {
                 markVisibleFailuresSeen(new Set([round.id]));
@@ -327,10 +330,13 @@ export function ChatDiagnosticsDialog({ inline = false, away = false, sessionId,
         }}>
             <summary>
                 {issue ? <>
-                    {first?.kind === "tool" && first.result === "complete" && alert
+                    {first?.ob?.state === "queued" ? <>初次 {alert} · {action} · {result}
+                        {retry?.http && <span className="font-normal text-[var(--c-danger)]"> · 重试 HTTP {retry.http}</span>}
+                        {retry?.obCode && <span className="font-normal text-[var(--c-danger)]"> · {retry.obCode}</span>}
+                    </> : first?.kind === "tool" && first.result === "complete" && alert
                         ? <>{alert} · 最终已完成 · {action}调用期间报错</>
                         : <>{alert && <>{alert} · </>}{action} · {result}</>}
-                    {round.outcome === "complete" && first?.result !== "complete" && " · 本轮已完成"}
+                    {!first?.ob && round.outcome === "complete" && first?.result !== "complete" && " · 本轮已完成"}
                     {isUnreadProactiveFailure(round) && <span className="chat-diagnostics-failure-badge" aria-label="未查看的失败">!</span>}
                     {contextLine(sessionLabel?.(round.sessionId, round), first?.at ?? round.at)}
                 </> : <>
@@ -387,7 +393,7 @@ export function ChatDiagnosticsDialog({ inline = false, away = false, sessionId,
                         {!!step.consumes?.length && ` · 回传步骤 ${step.consumes.map(id => numbers.get(id)).join("、")}`}
                         {section === "requests" && (issue || steps.length > 1) && step.usage?.cost !== undefined && ` · $${step.usage.cost.toFixed(6)}`}
                         {!issue && step.mcpErrors?.map((status, i) => <div key={i}>MCP HTTP {status}</div>)}
-                        {errors.length > 0 && <details className="text-sm">
+                        {errors.length > 0 && <details>
                             <summary>鉴权和代理信息</summary>
                             {errors.map((error, i) => <div key={i}>
                                 HTTP {error.status} · {error.path} · 鉴权头{error.authorizationPresent ? "有" : "无"}
@@ -422,7 +428,7 @@ export function ChatDiagnosticsDialog({ inline = false, away = false, sessionId,
                                 onClick={() => openRequestSection("tools", round.id, step.id)}>查看关联工具</button> : null}
                         </>}
                         {section === "tools" && (step.ob?.retryId || step.sourceId) && <div className="flex flex-col items-start pl-4">
-                            {step.ob?.retryId && (tasks.some(task => task.id === step.ob?.retryId)
+                            {step.ob?.retryId && (linkedRetry(round.id, step, tasks)
                                 ? <button className="ui-btn" type="button" onClick={() => {
                                     if (globalView) setSelectedRoundId(round.id);
                                     setFocusedTask(step.ob?.retryId);
@@ -488,6 +494,7 @@ export function ChatDiagnosticsDialog({ inline = false, away = false, sessionId,
                 {task.http !== undefined && <span className="font-normal text-[var(--c-danger)]">HTTP {task.http} · </span>}
                 {photoAlert && <>{photoAlert} · </>}
                 朋友圈 · {task.trigger === "immediate" ? "立即发帖" : "定时发帖"} · {postLabels[task.state]}
+                {task.preparationReason === "missing_character" ? " · 找不到联系人对应的角色卡" : task.preparationReason === "missing_api" ? " · 未配置可用 API" : ""}
                 {latest && <> · 配图{labels[latest.outcome]}</>}
                 {contextLine(author, task.at)}
             </summary>
@@ -534,16 +541,19 @@ export function ChatDiagnosticsDialog({ inline = false, away = false, sessionId,
     };
 
     const renderIssues = () => {
+        const merged = new Set<string>();
         const events: { at: number; node: ReactNode }[] = [];
         for (const round of visibleRounds ?? []) {
             for (const step of roundIssues(round)) {
+                const retry = step && linkedRetry(round.id, step, tasks);
+                if (retry) merged.add(retry.id);
                 const section = step?.kind === "tool" ? "tools" : !step && round.proactive ? "proactive" : "requests";
-                events.push({ at: step?.at ?? round.at, node: renderRound(round, section, step ? [step] : [], true) });
+                events.push({ at: retry?.finishedAt ?? step?.at ?? round.at, node: renderRound(round, section, step ? [step] : [], true) });
             }
         }
         for (const image of unresolvedImages(images)) events.push({ at: image.at, node: renderImage(image) });
         for (const post of visiblePosts) events.push({ at: post.at, node: renderPost(post) });
-        for (const task of visibleTasks) events.push({ at: task.finishedAt ?? task.due, node: renderRetry(task) });
+        for (const task of visibleTasks) if (!merged.has(task.id)) events.push({ at: task.finishedAt ?? task.due, node: renderRetry(task) });
         return events.length ? events.sort((a, b) => b.at - a.at).map(event => event.node) : unavailable.length ? null : <p>暂无异常。</p>;
     };
 

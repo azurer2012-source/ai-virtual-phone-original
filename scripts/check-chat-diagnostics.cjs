@@ -181,7 +181,7 @@ window.onerror = message => finish("FAIL " + message);
     const allRows = await loadChatDiagnostics();
     check(allRows.some(row => row.sessionId === "chat-a" && row.outputIds.includes("reply-a")) &&
         allRows.some(row => row.sessionId === "chat-b" && row.outputIds.includes("reply-b")), "global list lost session identity");
-    const {roundIssues,unresolvedImages}=require("./diagnostic-issues");
+    const {roundIssues,linkedRetry,unresolvedImages}=require("./diagnostic-issues");
     const success={id:"q",kind:"request",http:200,result:"complete"};
     const incident={id:"m",kind:"tool",result:"complete",mcpErrors:[401]};
     const trigger={id:"f",kind:"request",result:"http_error",http:429};
@@ -191,7 +191,14 @@ window.onerror = message => finish("FAIL " + message);
     check(issues([],"failed").length===1 && !issues([trigger],"cancelled").length,"round fallback");
     for(const result of ["cancelled","skipped","pending","diagnostic_limit"])
         check(!issues([{...success,result}],"partial").length,"nonfailure counted");
-    check(!issues([{...incident,ob:{state:"queued"}}]).length,"queued OB counted twice");
+    const obIssue={...incident,result:"failed",ob:{state:"queued",retryId:"retry"}};
+    check(issues([obIssue])[0]===obIssue && !issues([{...obIssue,mcpErrors:[]}]).length,"initial error visibility");
+    for(const state of ["waiting","complete","failed","unknown"]){
+        const task={state,id:"retry",source:{roundId:"r",stepId:"m"}};
+        check(linkedRetry("r",obIssue,[task])===task && !linkedRetry("r",obIssue,[]) &&
+            !linkedRetry("other",obIssue,[task]) && !linkedRetry("r",{...obIssue,id:"other"},[task]) &&
+            !linkedRetry("r",obIssue,[{...task,id:"other"}]),"retry identity "+state);
+    }
     const original={kind:"moment",objectId:"p",attempt:1,id:"image-1",outcome:"failed"};
     const child={...original,attempt:2,id:"image-2",retryOf:original.id};
     const redraw={...original,attempt:4,id:"image-4"};
