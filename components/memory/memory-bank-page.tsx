@@ -2,15 +2,16 @@
 
 import { HistoryPauseNotice } from "@/components/chat/history-pause-notice";
 import { obReviews } from "@/lib/ob-write-guard";
-import { Component, useState, useEffect, useCallback, useRef, type CSSProperties, type ReactNode } from "react";
+import { Component, useState, useEffect, useCallback, useRef, useLayoutEffect, type CSSProperties, type ReactNode } from "react";
 import { Trash2, Zap, Clock, Users, Archive, AlertCircle, Search, Brain, FileText, MoreHorizontal, Plus, Edit3, X, Check, ChevronRight, Filter, type LucideIcon } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/modal";
+import { describeMemorySummary, type MemorySummaryStatus } from "./memory-summary-status";
 import { MemoryTimeline } from "./memory-timeline";
 import { Toggle } from "@/components/ui/form";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
 import type { MemoryEntry, MemoryConfig } from "@/lib/memory-types";
-import { DEFAULT_CORE_MEMORY_PROMPT, DEFAULT_SUMMARIZATION_PROMPT, DEFAULT_TIME_SUMMARIZATION_PROMPT, activeSummarizationPrompt } from "@/lib/memory-types";
+import { DEFAULT_CORE_MEMORY_PROMPT, DEFAULT_SUMMARIZATION_PROMPT, activeSummarizationPrompt } from "@/lib/memory-types";
 import {
     loadMemoryConfig,
     saveMemoryConfig,
@@ -286,8 +287,12 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
     const [summarizeRangeOpen, setSummarizeRangeOpen] = useState(false);
     const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
     const [oldestPreview, setOldestPreview] = useState<Awaited<ReturnType<typeof previewOldestSummary>> | null>(null);
-    const [needsOldest, setNeedsOldest] = useState(false);
-    const [summaryStatus, setSummaryStatus] = useState("读取整理进度中…");
+    const [summaryInfo, setSummaryInfo] = useState<MemorySummaryStatus>({ text: "读取待整理状态…", count: 0, canSummarize: false, needsOldest: false });
+    const { text: summaryStatus, needsOldest } = summaryInfo;
+    const detailLoadedChar = useRef<string | undefined>(undefined);
+    const detailScrollRef = useRef<HTMLDivElement>(null);
+    const detailScrollPositions = useRef(new Map<string, number>());
+    const previousDetailChar = useRef<string | undefined>(undefined);
     const detailCharacterRef = useRef(selectedCharId);
     detailCharacterRef.current = selectedCharId;
 
@@ -354,52 +359,39 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
 
     // Load detail data when entering detail view
     const loadDetailData = useCallback(async (charId: string) => {
-        setLoading(true);
+        const initial = detailLoadedChar.current !== charId;
+        if (initial) { setLoading(true); setSummaryInfo({ text: "读取待整理状态…", count: 0, canSummarize: false, needsOldest: false }); }
         try {
             await hydrateChatStorage();
-            const state = await inspectTimeSummary(charId);
-            if (detailCharacterRef.current !== charId) return;
-            const currentConfig = loadMemoryConfig();
-            setNeedsOldest(!!state.progress.automaticHold || state.progress.attempt?.id === "input-limit" || (state.entries.length > 0 && state.entries.length < 4));
-            const reason = !currentConfig.autoSummarizeEnabled ? "自动总结已关闭，仍可手动接续" : state.progress.attempt || state.progress.automaticHold || currentConfig.summarizationMode === "time" ? state.reason : `按事件整理：当前计数 ${getEventCounter(charId)} / ${currentConfig.summarizationEventInterval}`;
-            setSummaryStatus([state.progress.completedAt ? "上次成功：" + new Date(state.progress.completedAt).toLocaleString() : "尚无接续总结完成时间", reason, !currentConfig.autoSummarizeEnabled && (state.progress.attempt || state.progress.automaticHold) ? state.reason : undefined, state.entries.length ? `待处理 ${state.entries.length} 条（${new Date(state.entries[0].timestamp).toLocaleDateString()} 至 ${new Date(state.entries.at(-1)!.timestamp).toLocaleDateString()}）` : "", state.progress.attempt ? undefined : state.progress.status].filter(Boolean).join("；"));
-        } catch { if (detailCharacterRef.current === charId) setSummaryStatus("记忆进度读取失败，请稍后重试"); }
-        try {
-            await hydrateChatStorage();
-            const [core, lt] = await Promise.all([
-                loadMemoryEntriesByType(charId, "core"),
-                loadMemoryEntriesByType(charId, "long_term"),
+            const [summary, core, lt] = await Promise.allSettled([
+                inspectTimeSummary(charId), loadMemoryEntriesByType(charId, "core"), loadMemoryEntriesByType(charId, "long_term"),
             ]);
             if (detailCharacterRef.current !== charId) return;
-            setCoreEntries(core);
-            setLongTermEntries(lt);
+            if (core.status === "fulfilled") setCoreEntries(core.value);
+            if (lt.status === "fulfilled") setLongTermEntries(lt.value);
+            if (summary.status === "fulfilled") setSummaryInfo(describeMemorySummary(loadMemoryConfig(), summary.value, lt.status === "fulfilled" ? lt.value : [], getEventCounter(charId)));
+            else setSummaryInfo({ text: "待整理状态读取失败，请稍后重试", count: 0, canSummarize: false, needsOldest: false });
+            const timeline = loadNativeTimeline(charId).slice(-MEMORY_TIMELINE_ENTRY_CAP);
+            setShortTermEvents(timeline.filter(e => !(e.sourceApp === "moments" && e.postAuthorType === "user") && !(e.sourceApp === "interview_magazine" && e.sourceDetail === "interview_shared_issue")));
+            setSharedEvents(timeline.filter(e => (e.sourceApp === "moments" && e.postAuthorType === "user") || (e.sourceApp === "chat" && e.sourceDetail === "group") || (e.sourceApp === "interview_magazine" && e.sourceDetail === "interview_shared_issue")));
+            detailLoadedChar.current = charId;
         } catch {
-            setCoreEntries([]);
-            setLongTermEntries([]);
-        }
-        // Native timeline is sync (localStorage) — no await needed.
-        // 只取最近一段（全量可能几万条），防止解析+渲染把 iOS Safari 内存顶爆
-        const timeline = loadNativeTimeline(charId).slice(-MEMORY_TIMELINE_ENTRY_CAP);
-        setShortTermEvents(timeline.filter(e =>
-            !(e.sourceApp === "moments" && e.postAuthorType === "user")
-            && !(e.sourceApp === "interview_magazine" && e.sourceDetail === "interview_shared_issue")
-        ));
-        setSharedEvents(timeline.filter(e =>
-            (e.sourceApp === "moments" && e.postAuthorType === "user") ||
-            (e.sourceApp === "chat" && e.sourceDetail === "group") ||
-            (e.sourceApp === "interview_magazine" && e.sourceDetail === "interview_shared_issue")
-        ));
-        setLoading(false);
+            if (detailCharacterRef.current === charId) setSummaryInfo({ text: "待整理状态读取失败，请稍后重试", count: 0, canSummarize: false, needsOldest: false });
+        } finally { if (detailCharacterRef.current === charId) setLoading(false); }
     }, []);
 
-    // Reload detail data when view changes to detail
     useEffect(() => {
         if (view === "detail" && selectedCharId) {
-            setActiveTab("short");
-            setExpandedId(null);
-            loadDetailData(selectedCharId);
+            if (previousDetailChar.current !== selectedCharId) { setActiveTab("short"); setExpandedId(null); }
+            previousDetailChar.current = selectedCharId;
+            void loadDetailData(selectedCharId);
         }
     }, [view, selectedCharId, loadDetailData]);
+
+    useLayoutEffect(() => {
+        if (view !== "detail" || loading || !selectedCharId || !detailScrollRef.current) return;
+        detailScrollRef.current.scrollTop = detailScrollPositions.current.get(selectedCharId + ":" + activeTab) || 0;
+    }, [view, selectedCharId, activeTab, loading]);
 
     useEffect(() => {
         if (!selectedCharId || (view !== "detail" && view !== "settings")) return;
@@ -541,7 +533,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
     };
 
     const handleResetPrompt = () => {
-        const template = config.summarizationMode === "time" ? DEFAULT_TIME_SUMMARIZATION_PROMPT : DEFAULT_SUMMARIZATION_PROMPT;
+        const template = DEFAULT_SUMMARIZATION_PROMPT;
         setEditingPrompt(template);
         const next = { ...config, [config.summarizationMode === "time" ? "timeSummarizationPrompt" : "summarizationPrompt"]: template };
         setConfig(next);
@@ -661,6 +653,14 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
         }
     };
 
+    const pendingSummaryCard = (
+        <div className="menu-group shrink-0"><div className="menu-item">
+                        <MemorySettingsIcon icon={Clock} color={BINDING_ACCENTS.memory} />
+                        <div className="menu-label-group"><span className="menu-label">待整理的长期记忆</span><span className="menu-desc" role="status">{summaryStatus}</span></div>
+                        {summaryInfo.canSummarize && <div className="menu-right"><button className="ui-btn ui-btn-outline py-1 px-3 ts-12" disabled={summarizing} onClick={() => needsOldest ? void prepareOldest() : void handleManualSummarize("auto")}>{summarizing ? "处理中…" : needsOldest ? "分批接续" : "接续"}</button></div>}
+                    </div></div>
+    );
+
     const renderMemoryEntries = (type: MemoryEntry["type"], entries: MemoryEntry[], emptyText: string) => {
         const label = type === "core" ? "核心记忆" : "长期记忆";
         return (
@@ -683,6 +683,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         </button>
                     </div>
                 )}
+                {type === "long_term" && pendingSummaryCard}
                 {entryMenuId && (
                     <button
                         className="mem-entry-menu-backdrop"
@@ -788,12 +789,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
             <div className="flex flex-col absolute inset-0 overflow-hidden" style={{ padding: "0 16px" }}>
                 {oldestConfirmation}
                 {/* Content */}
-                <div className="memory-detail-scroll flex-1 overflow-y-auto flex flex-col gap-2 min-h-0">
-                    <div className="menu-group shrink-0"><div className="menu-item">
-                        <MemorySettingsIcon icon={Clock} color={BINDING_ACCENTS.memory} />
-                        <div className="menu-label-group"><span className="menu-label">长期记忆接续</span><span className="menu-desc" role="status">{summaryStatus}</span></div>
-                        <div className="menu-right"><button className="ui-btn ui-btn-outline py-1 px-3 ts-12" disabled={summarizing} onClick={() => needsOldest ? void prepareOldest() : void handleManualSummarize("auto")}>{summarizing ? "处理中…" : needsOldest ? "分批接续" : "接续"}</button></div>
-                    </div></div>
+                <div ref={detailScrollRef} onScroll={event => { if (selectedCharId) detailScrollPositions.current.set(selectedCharId + ":" + activeTab, event.currentTarget.scrollTop); }} className="memory-detail-scroll flex-1 overflow-y-auto flex flex-col gap-2 min-h-0">
                     <MemoryDetailBoundary>
                     {loading ? (
                         <p className="text-center ts-14 mt-10 text-secondary">
@@ -945,7 +941,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
         const currentPrompt = editingPrompt ?? activeSummarizationPrompt(config);
         const currentCorePrompt = editingCorePrompt ?? config.coreMemoryPrompt ?? DEFAULT_CORE_MEMORY_PROMPT;
         const isModified = currentPrompt !== activeSummarizationPrompt(config);
-        const isDefault = activeSummarizationPrompt(config) === (config.summarizationMode === "time" ? DEFAULT_TIME_SUMMARIZATION_PROMPT : DEFAULT_SUMMARIZATION_PROMPT);
+        const isDefault = activeSummarizationPrompt(config) === DEFAULT_SUMMARIZATION_PROMPT;
         const isCoreModified = currentCorePrompt !== (config.coreMemoryPrompt ?? DEFAULT_CORE_MEMORY_PROMPT);
         const isCoreDefault = (config.coreMemoryPrompt ?? DEFAULT_CORE_MEMORY_PROMPT) === DEFAULT_CORE_MEMORY_PROMPT;
 
@@ -1233,15 +1229,10 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                                 变量：{"{{char}}"} 角色、{"{{earliest}}"} 起始时间、{"{{latest}}"} 结束时间、{"{{events}}"} 记录集合
                             </span>
                         </div>
-                        {!isDefault && (
-                            <div className="menu-right">
-                                <button onClick={handleResetPrompt} className="menu-label menu-label-danger ts-12 underline">
-                                    {config.summarizationMode === "time" ? "套用建议稿" : "恢复默认"}
-                                </button>
-                            </div>
-                        )}
+                        {!isDefault && <div className="menu-right"><button onClick={handleResetPrompt} className="menu-label menu-label-danger ts-12 underline">恢复默认</button></div>}
                     </div>
                     <div className="px-4 pb-4 flex flex-col gap-3">
+                        <p className="menu-desc">所有角色共用。恢复默认会回到 Float 最初的长期记忆提示词。</p>
                         <textarea
                             value={currentPrompt}
                             onChange={e => setEditingPrompt(e.target.value)}
