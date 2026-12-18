@@ -40,6 +40,104 @@ provider: "OpenRouter", defaultModel: "anthropic/claude-opus-5.5", apiKey: "test
     return { d, cfg, send, plain, raw, save: () => job.saved?.(), start };
 }
 const marks = req => req.body.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(p => p.cache_control).map(p => p.text) : []);
+// Only consecutive warm main requests count toward the rewrite guard.
+function checkRewriteExpiry() {
+    const { recordOpus } = require('../lib/cache-diagnostics.ts');
+    const realNow = Date.now;
+    let now = Date.UTC(2026, 11, 18);
+    Date.now = () => now;
+    const advance = minutes => { now += minutes * 60000 };
+    const stored = x => JSON.parse(localStorage.getItem(x.d.key));
+    try {
+        for (const offline of [false, true]) for (const beforeSave of [false, true]) {
+            for (const gap of [59, 60, 61]) for (const write of [0, 1500]) {
+                const scope = ["expiry", offline, beforeSave, gap, write].join("-");
+                const next = () => make(scope, history(5), { offline });
+                const step = (minutes, amount, count) => {
+                    advance(minutes);
+                    const x = next(), req = x.send();
+                    assert.equal(marks(req).length, 2, scope);
+                    const report = () => observeWrite(x.cfg.opusRound, amount, 3000);
+                    if (beforeSave) report();
+                    x.save();
+                    if (!beforeSave) report();
+                    const state = stored(x);
+                    assert.equal(state.at, now);
+                    assert.equal(state.writes, count, scope + " writes after " + minutes + " min");
+                    assert.deepEqual([...pausedWindows()], count === 2 ? [[x.d.key, "rewrite"]] : []);
+                    return { state, req };
+                };
+                const first = step(0, 1500, 0);
+                step(1, 1500, 1);
+                const paused = gap === 59 && write === 1500;
+                const current = step(gap, write, paused ? 2 : 0);
+                assert.deepEqual(marks(current.req), marks(first.req));
+                assert.equal(current.req.opusCachePolicy.history.state, "reused");
+                for (const key of ["start", "end", "digest", "cycleId", "cycleStartedAt"])
+                    assert.deepEqual(current.state[key], first.state[key]);
+                if (!paused) {
+                    step(1, 1500, 1);
+                    step(1, 1500, 2);
+                }
+                advance(60);
+                const blocked = next().send();
+                assert.equal(blocked.opusCachePolicy.history.reason, "rewrite_pause");
+                assert.deepEqual(marks(blocked), marks(first.req).slice(0, 1));
+                resumeHistory();
+                assert.equal(step(1, 1500, 0).req.opusCachePolicy.history.state, "built");
+            }
+        }
+
+        const start = (offline = false, n = 5) => make("expiry-isolation", history(n), { offline });
+        const commit = x => { x.send(); x.save(); observeWrite(x.cfg.opusRound, 1500, 3000) };
+        commit(start());
+        commit(start(true));
+        advance(1);
+        const warm = start();
+        commit(warm);
+        const original = stored(warm);
+        assert.equal(original.writes, 1);
+        assert.equal(stored(start(true)).writes, 0);
+        const late = start();
+        late.send(); // delayed usage, never saved
+        advance(60);
+        const cancelled = start();
+        cancelled.send();
+        observeWrite(cancelled.cfg.opusRound, 1500, 3000);
+        assert.deepEqual(stored(warm), original);
+        const fresh = start();
+        commit(fresh);
+        const reset = stored(fresh);
+        assert.equal(reset.writes, 0);
+        observeWrite(late.cfg.opusRound, 1500, 3000);
+        assert.deepEqual(stored(fresh), reset);
+
+        advance(1);
+        const x = start(), main = x.send();
+        const proposal = structuredClone(x.d.proposed);
+        const follow = x.send([...x.raw,
+            {role:"assistant",content:"",toolCalls:[{id:"p",name:"plan",args:{}}]},
+            {role:"tool",toolCallId:"p",name:"plan",content:"done"}]);
+        assert.equal(follow.opusContinuation, true);
+        const usage = req => recordOpus({round:req.opusRound, continuation:req.opusContinuation,
+            id:req.opusRound + "-" + req.opusContinuation, time:now, status:req.opusStatus},
+            "complete", {prompt_tokens_details:{cached_tokens:3000, cache_write_tokens:1500}});
+        usage(follow);
+        assert.deepEqual(x.d.proposed, proposal);
+        x.save();
+        usage(main);
+        assert.deepEqual(stored(x), {...proposal, writes:1});
+        const rebuilt = start(false, 11);
+        commit(rebuilt);
+        assert.equal(rebuilt.d.diagnostic.reason, "limit");
+        assert.equal(stored(rebuilt).writes, 0);
+        assert.equal(pausedWindows().size, 0);
+    } finally {
+        Date.now = realNow;
+    }
+}
+checkRewriteExpiry();
+
 {
     const sample = make("remaining", history(5));
     sample.d.budget = 6500;

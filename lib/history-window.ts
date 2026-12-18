@@ -321,9 +321,10 @@ export function applyWindow(d: Draft, body: Record<string, unknown>, messages: L
     d.sent = [...messages.slice(0, open), opening, ...mid, ...messages.slice(close)];
     wire.splice(open, close - open, encodedOpening, ...blocks);
     const at = Date.now();
-    d.proposed ??= { start: d.start, end: d.end, digest, version: d.version, writes: d.keep ? (d.old?.writes ?? 0) : 0, round: d.round, at,
+    const warmReuse = !!d.keep && !!d.old && at - d.old.at < 3_600_000;
+    d.proposed ??= { start: d.start, end: d.end, digest, version: d.version, writes: warmReuse ? (d.old?.writes ?? 0) : 0, round: d.round, at,
         cycleId: d.keep ? d.old?.cycleId : d.round, cycleStartedAt: d.keep ? d.old?.cycleStartedAt : at };
-    if (!d.continuation && d.keep && d.old && Date.now() - d.old.at < 3600000 && !tracking.has(d.round)) {
+    if (!d.continuation && warmReuse && !tracking.has(d.round)) {
         tracking.set(d.round, { key: d.key, state: d.proposed });
         if (tracking.size > 100) tracking.delete(tracking.keys().next().value!);
     }
