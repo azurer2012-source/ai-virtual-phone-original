@@ -28,6 +28,7 @@ type Props = {
     post: MomentPost;
     onUpdate: () => void;
     onRequestDelete?: (postId: string) => void;
+    onOpenPhotoDiagnostics?: (postId: string) => void;
     onOpenCommentComposer?: (post: MomentPost) => void;
     onOpenReplyComposer?: (post: MomentPost, comment: MomentComment, replyName: string) => void;
 };
@@ -38,7 +39,7 @@ function MomentDefaultAvatar({ alt = "" }: { alt?: string }) {
     return <img src={DEFAULT_MOMENT_AVATAR_SRC} alt={alt} className="feed-default-avatar w-full h-full object-cover" />;
 }
 
-export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentComposer, onOpenReplyComposer }: Props) {
+export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentComposer, onOpenReplyComposer, onOpenPhotoDiagnostics }: Props) {
     const [comments, setComments] = useState<MomentComment[]>(() => loadMomentComments(post.id));
     const [showPhotoPromptEditor, setShowPhotoPromptEditor] = useState(false);
     const [photoPromptDraft, setPhotoPromptDraft] = useState("");
@@ -403,7 +404,9 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                             </div>
                         </div>
                         {post.photoGenerationStatus === "failed" && (
-                            <div className="ts-12 text-[var(--c-text)]">配图未完成，可在生图设置查看诊断。重新生成可能再次扣费。</div>
+                            <div className="ts-12 text-[var(--c-text)]">
+                                配图未完成。{onOpenPhotoDiagnostics && <button type="button" style={{ font: "inherit", color: "inherit", textDecoration: "underline", cursor: "pointer", padding: 0, background: "none", border: 0 }} onClick={() => onOpenPhotoDiagnostics(post.id)}>查看诊断</button>}
+                            </div>
                         )}
                         {post.photoGenerationStatus === "pending" && (
                             <div className="ts-12 text-[var(--c-icon)] opacity-80">图片生成中…</div>
@@ -469,6 +472,10 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                 <GeneratedImageErrorDialog
                     message={photoFailureNotice}
                     onClose={() => setPhotoFailureNotice("")}
+                    onOpenDiagnostics={onOpenPhotoDiagnostics ? () => {
+                        setPhotoFailureNotice("");
+                        onOpenPhotoDiagnostics(post.id);
+                    } : undefined}
                 />
             )}
 

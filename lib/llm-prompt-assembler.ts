@@ -67,6 +67,7 @@ export interface AssemblerInput {
     scheduleSummary?: string;
     currentSchedule?: string;
     longTermMemories?: string;
+    onMemoryBlock?: (identifier: "memoryLongTerm" | "memoryCore", block: string) => void;
     coreMemories?: string;
     worldBookActivationContext?: string;  // override history-based keyword activation context
     activateAllWorldBooks?: boolean;      // true = skip keyword matching, activate all non-disabled entries
@@ -785,6 +786,9 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                     markerContent = postProcessTrim(markerContent).trim();
                     if (markerContent) {
                         const xmlText = wrapXml(toXmlTag(p.identifier), markerContent);
+                        if (p.identifier === "memoryLongTerm" || p.identifier === "memoryCore") {
+                            input.onMemoryBlock?.(p.identifier, xmlText);
+                        }
                         if (afterChatHistory) {
                             blocks.push({
                                 text: xmlText,

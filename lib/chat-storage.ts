@@ -1726,6 +1726,7 @@ export type FollowUpSchedule = {
     fireAt: number;   // timestamp (ms) when next follow-up should fire
     count: number;     // how many follow-ups already sent
     delaySec?: number; // actual computed delay (for {{delay}} prompt template)
+    diagnosticAnchorMessageId?: string;
 };
 
 export function loadAllFollowUpSchedules(): FollowUpSchedule[] {

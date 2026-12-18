@@ -40,6 +40,17 @@ provider: "OpenRouter", defaultModel: "anthropic/claude-opus-5.5", apiKey: "test
     return { d, cfg, send, plain, raw, save: () => job.saved?.(), start };
 }
 const marks = req => req.body.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(p => p.cache_control).map(p => p.text) : []);
+{
+    const sample = make("remaining", history(5));
+    sample.d.budget = 6500;
+    sample.d.growth = 1500;
+    sample.d.size = 7534;
+    const request = sample.send();
+    const summary = request.opusCachePolicy.history.windowSummary;
+    assert.equal(summary, "H 6500 / 上限 8000 / 当前估算 7534 / 周期余量 466 token");
+    assert.ok(request.opusStatus.includes(summary));
+    assert.doesNotMatch(make("observe-only", history(5), {observe:true}).send().opusStatus, /周期余量/);
+}
 function round(scope, n, o = {}) {
     const m = make(scope, history(n), o), r = m.send();
     assert.equal(marks(r).length, 2, r.opusStatus);

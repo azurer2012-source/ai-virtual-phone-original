@@ -42,6 +42,7 @@ interface MessageBubbleProps {
     onSystemMessage?: (text: string) => void;
     groupSize?: number;
     onShowDetail?: (msg: ChatMessage) => void;
+    onShowImageDiagnostics?: (messageId: string) => void;
     characterId?: string;
     onMusicPlay?: (title: string, artist?: string) => void;
     onActionSelect?: (text: string) => void;
@@ -90,7 +91,7 @@ function PluginKindBubble({ msg, kind }: { msg: ChatMessage; kind: string }) {
  * Renders a message bubble based on its mediaType.
  * Falls back to ReactMarkdown for plain text messages.
  */
-export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charName, userName, onSystemMessage, groupSize, onShowDetail, characterId, onMusicPlay, onActionSelect, displayContent, defaultTranslationExpanded = false }: MessageBubbleProps) {
+export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charName, userName, onSystemMessage, groupSize, onShowDetail, onShowImageDiagnostics, characterId, onMusicPlay, onActionSelect, displayContent, defaultTranslationExpanded = false }: MessageBubbleProps) {
     switch (msg.mediaType) {
         case "red_packet":
             return <RedPacketBubble msg={msg} charName={charName} userName={userName} groupSize={groupSize} onShowDetail={onShowDetail} />;
@@ -105,7 +106,7 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
         case "app_card":
             return <AppCardBubble msg={msg} characterId={characterId} characterName={msg.senderName || charName} />;
         case "image":
-            return <ImageBubble msg={msg} onUpdate={onUpdate} characterId={characterId} />;
+            return <ImageBubble msg={msg} onUpdate={onUpdate} characterId={characterId} onShowImageDiagnostics={onShowImageDiagnostics} />;
         case "location":
             return <LocationBubble msg={msg} />;
         case "poke":
@@ -119,7 +120,7 @@ export const MessageBubble = memo(function MessageBubble({ msg, onUpdate, charNa
         case "music_share":
             return <MusicShareBubble msg={msg} onPlay={onMusicPlay} />;
         case "media_file":
-            return <MediaFileBubble msg={msg} onUpdate={onUpdate} characterId={characterId} />;
+            return <MediaFileBubble msg={msg} onUpdate={onUpdate} characterId={characterId} onShowImageDiagnostics={onShowImageDiagnostics} />;
         case "xiaohongshu_note_share":
             return <XiaohongshuShareBubble msg={msg} />;
         case "audio":
@@ -1256,10 +1257,12 @@ function ImageBubble({
     msg,
     onUpdate,
     characterId,
+    onShowImageDiagnostics,
 }: {
     msg: ChatMessage;
     onUpdate?: (updated: ChatMessage) => void;
     characterId?: string;
+    onShowImageDiagnostics?: (messageId: string) => void;
 }) {
     const d = msg.mediaData;
     const label = d?.label || "照片";
@@ -1363,7 +1366,14 @@ function ImageBubble({
                 document.body,
             )}
             {failureNotice && (
-                <GeneratedImageErrorDialog message={failureNotice} onClose={() => setFailureNotice("")} />
+                <GeneratedImageErrorDialog
+                    message={failureNotice}
+                    onClose={() => setFailureNotice("")}
+                    onOpenDiagnostics={onShowImageDiagnostics ? () => {
+                        setFailureNotice("");
+                        onShowImageDiagnostics(msg.id);
+                    } : undefined}
+                />
             )}
         </>
     );
@@ -1910,10 +1920,12 @@ function MediaFileBubble({
     msg,
     onUpdate,
     characterId,
+    onShowImageDiagnostics,
 }: {
     msg: ChatMessage;
     onUpdate?: (updated: ChatMessage) => void;
     characterId?: string;
+    onShowImageDiagnostics?: (messageId: string) => void;
 }) {
     const rawUrl = msg.mediaUrl || "";
     const fileType = msg.mediaData?.fileType || "file";
@@ -2135,6 +2147,10 @@ function MediaFileBubble({
                     <GeneratedImageErrorDialog
                         message={imageFailureNotice}
                         onClose={() => setImageFailureNotice("")}
+                        onOpenDiagnostics={onShowImageDiagnostics ? () => {
+                            setImageFailureNotice("");
+                            onShowImageDiagnostics(msg.id);
+                        } : undefined}
                     />
                 )}
             </div>

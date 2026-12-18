@@ -2,6 +2,7 @@ import { runMomentPhoto } from "./moment-photo";
 import { syncChatGeneratedImagePromptText, updateChatMessage, type ChatMessage } from "./chat-storage";
 import { generatedImageFilename, generateImageFromConfiguredApi } from "./image-generation-service";
 import type { MomentPost } from "./moments-types";
+import { imageFailureCategory, startImageDiagnostic } from "./image-diagnostics";
 
 function errorToMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -34,20 +35,26 @@ export function isPendingChatGeneratedImageMessage(message: Pick<ChatMessage, "m
 export async function generateAndApplyChatGeneratedImage(
     message: ChatMessage,
     characterId?: string,
-    options?: { signal?: AbortSignal; description?: string; useReferenceImage?: boolean },
+    options?: { signal?: AbortSignal; description?: string; useReferenceImage?: boolean; manual?: boolean; roundId?: string },
 ): Promise<ChatMessage> {
     const previousDescription = message.mediaData?.label?.trim() || "";
     const description = (options?.description ?? previousDescription).trim();
-    if (!description) throw new Error("缺少图片描述，无法重新生成");
+    const redraw = (!!previousDescription && previousDescription !== description) ||
+        (options?.useReferenceImage !== undefined && options.useReferenceImage !== (message.mediaData?.useReferenceImage === true));
+    const diagnostic = startImageDiagnostic({ kind: "chat", sessionId: message.sessionId, objectId: message.id },
+        options?.manual === true, options?.roundId, redraw);
+    diagnostic.trace("准备生图");
+    if (!description) {
+        diagnostic.trace("缺少图片描述");
+        diagnostic.finish("skipped");
+        throw new Error("缺少图片描述，无法重新生成");
+    }
 
     const effectiveUseReference = options?.useReferenceImage !== undefined
         ? options.useReferenceImage
         : (message.mediaData?.useReferenceImage === true);
 
-    if (
-        (previousDescription && previousDescription !== description) ||
-        (options?.useReferenceImage !== undefined && options.useReferenceImage !== (message.mediaData?.useReferenceImage === true))
-    ) {
+    if (redraw) {
         syncChatGeneratedImagePromptText(message.id, previousDescription, description, options?.useReferenceImage);
     }
 
@@ -72,6 +79,7 @@ export async function generateAndApplyChatGeneratedImage(
             characterId,
             useReferenceImage: effectiveUseReference,
             signal: options?.signal,
+            trace: diagnostic.trace,
         });
         if (!generated) throw new Error("生图配置未启用或不完整");
 
@@ -89,6 +97,7 @@ export async function generateAndApplyChatGeneratedImage(
             imageGenerationStatus: "generated",
             imageGenerationError: undefined,
         };
+        diagnostic.trace("回填消息");
         const updated = updateChatMessage(message.id, {
             content: fileName,
             mediaType: "media_file",
@@ -96,9 +105,12 @@ export async function generateAndApplyChatGeneratedImage(
             mediaData: nextData,
         });
         if (!updated) throw new Error("原消息不存在，无法替换图片");
+        diagnostic.finish("complete");
         dispatchChatMessagesUpdated(updated.sessionId, updated);
         return updated;
     } catch (error) {
+        diagnostic.trace(imageFailureCategory(error, options?.signal));
+        diagnostic.finish(options?.signal?.aborted ? "cancelled" : "failed");
         const failed = updateChatMessage(message.id, {
             mediaData: {
                 ...message.mediaData,
@@ -122,6 +134,7 @@ export async function retryChatGeneratedImage(
     return generateAndApplyChatGeneratedImage(message, characterId, {
         description: nextDescription,
         useReferenceImage,
+        manual: true,
     });
 }
 

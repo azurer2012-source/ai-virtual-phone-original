@@ -2,13 +2,18 @@
 
 import { memo, useState, useEffect, useRef } from "react";
 import { ChatMessageList } from "./chat-message-list";
+import { ChatDiagnosticsDialog } from "./chat-diagnostics-dialog";
+import type { ChatDiagnostic, DiagnosticMessageTarget } from "@/lib/chat-diagnostic-trace";
+import type { ImageDiagnosticTarget } from "@/lib/image-diagnostics";
+import { loadChatOfflineTurns } from "@/lib/chat-offline-storage";
+import { getAllPosts } from "@/lib/moments-storage";
 import { ChatContactsList } from "./chat-contacts-list";
 import { MomentsFeed } from "./moments-feed";
 import { ChatRoom } from "./chat-room";
 import { MascotChatRoom } from "./mascot-chat-room";
 import { UserProfilePanel } from "./user-profile-panel";
 import { MessageCircle, Users, Aperture, UserRound } from "lucide-react";
-import { ChatSession, loadChatSessions, pushChatMessage, hydrateChatStorage } from "@/lib/chat-storage";
+import { ChatSession, createOrGetSession, loadChatContacts, loadChatMessages, loadChatSessions, pushChatMessage, hydrateChatStorage } from "@/lib/chat-storage";
 import { notifyMascotPageContext } from "@/lib/mascot-events";
 import { loadCharacters } from "@/lib/character-storage";
 import { SessionCustomCSS } from "@/components/ui/session-custom-css";
@@ -19,6 +24,23 @@ import { CHAT_SESSIONS_MERGED_EVENT, type ChatSessionsMergedDetail } from "@/lib
 import { getMascotSettingsSnapshot } from "@/lib/mascot-settings";
 
 type TabKey = "messages" | "contacts" | "feeds" | "me";
+
+function resolveDiagnosticSession(id: string, round?: ChatDiagnostic) {
+    const sessions = loadChatSessions();
+    const original = sessions.find(session => session.id === id);
+    if (original || !round?.proactive) return original;
+    const characterId = round.proactive.characterId;
+    if (characterId) return sessions.find(session => !session.isGroup && session.contactId === characterId);
+    const linked = new Set([...round.inputIds, ...round.outputIds, ...(round.failureMessageIds ?? [])]);
+    return linked.size ? sessions.find(session => loadChatMessages(session.id).some(message => linked.has(message.id))) : undefined;
+}
+
+function diagnosticCharacterContact(round: ChatDiagnostic) {
+    const id = round.proactive?.characterId;
+    return id && loadChatContacts().some(contact => contact.characterId === id)
+        ? loadCharacters().find(character => character.id === id)
+        : undefined;
+}
 
 export type PhoneChatAppProps = {
     onClose: () => void;
@@ -40,6 +62,13 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
     const [visitedSessions, setVisitedSessions] = useState<Map<string, ChatSession>>(new Map());
     const [dbReady, setDbReady] = useState(false);
     const [hideTabBar, setHideTabBar] = useState(false);
+    const [showDiagnostics, setShowDiagnostics] = useState(false);
+    const [diagnosticAnomaliesOnly, setDiagnosticAnomaliesOnly] = useState(true);
+    const [imageDiagnosticTarget, setImageDiagnosticTarget] = useState<ImageDiagnosticTarget>();
+    const [fromDiagnostics, setFromDiagnostics] = useState(false);
+    const [diagnosticPostId, setDiagnosticPostId] = useState<string>();
+    const [diagnosticTarget, setDiagnosticTarget] = useState<DiagnosticMessageTarget>();
+    const [diagnosticRequest, setDiagnosticRequest] = useState<{ roundId: string; requestId: string }>();
 
     // Hydrate IndexedDB → in-memory caches on mount
     useEffect(() => {
@@ -233,6 +262,61 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
     // Wait for IndexedDB hydration before rendering
     if (!dbReady) return null;
 
+    const renderDiagnostics = (imageTarget?: ImageDiagnosticTarget) => <ChatDiagnosticsDialog
+        inline={!imageTarget}
+        away={!imageTarget && (!!activeSession || activeTab !== "messages")}
+        onClose={() => imageTarget ? setImageDiagnosticTarget(undefined) : setShowDiagnostics(false)}
+        initialRequest={imageTarget ? undefined : diagnosticRequest}
+        onlyAnomalies={diagnosticAnomaliesOnly}
+        onAnomalyFilterChange={setDiagnosticAnomaliesOnly}
+        canOpenProactiveSession={round => !!(resolveDiagnosticSession(round.sessionId, round) || diagnosticCharacterContact(round))}
+        onJumpToSession={(round) => {
+            const contact = diagnosticCharacterContact(round);
+            const session = resolveDiagnosticSession(round.sessionId, round) ?? (contact ? createOrGetSession(contact.id) : undefined);
+            if (!session) return;
+            setActiveMascot(false);
+            setDiagnosticTarget(undefined);
+            setActiveTab("messages");
+            setActiveSession(session);
+        }}
+        imageTarget={imageTarget}
+        imageExists={(target) => target.kind === "chat"
+            ? loadChatSessions().some(session => session.id === target.sessionId)
+                && loadChatMessages(target.sessionId).some(message => message.id === target.objectId)
+            : getAllPosts().some(post => post.id === target.objectId && (post.authorType === "user"
+                || loadChatContacts().some(contact => contact.characterId === post.authorId)))}
+        onImageJump={imageTarget ? undefined : target => {
+            if (target.kind === "moment") {
+                setFromDiagnostics(true);
+                setActiveMascot(false);
+                setActiveSession(null);
+                setActiveTab("feeds");
+                setDiagnosticPostId(target.objectId);
+                return;
+            }
+            const session = loadChatSessions().find(item => item.id === target.sessionId);
+            if (!session) return;
+            setActiveMascot(false);
+            setActiveSession(session);
+            setDiagnosticTarget({ sessionId: session.id, mode: "online", messageId: target.objectId });
+        }}
+        sessionLabel={(id, round) => {
+            const session = resolveDiagnosticSession(id, round);
+            if (!session) return (round && diagnosticCharacterContact(round)?.name) || "原会话不可用";
+            return session.alias || loadCharacters().find(character => character.id === session.contactId)?.name || "私聊";
+        }}
+        exists={({ sessionId, mode, messageId }) => loadChatSessions().some(session => session.id === sessionId) && (mode === "offline"
+            ? loadChatOfflineTurns(sessionId).some(turn => turn.id === messageId)
+            : loadChatMessages(sessionId).some(message => message.id === messageId && message.role !== "tool"))}
+        onJump={(target) => {
+            const session = loadChatSessions().find(item => item.id === target.sessionId);
+            if (!session) return;
+            setActiveMascot(false);
+            setActiveSession(session);
+            setDiagnosticTarget(target);
+        }}
+    />;
+
     return (
         <div
             className="chat-app absolute inset-0 flex flex-col overflow-hidden z-10"
@@ -243,7 +327,15 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
             {chatAppCSS && <SessionCustomCSS css={chatAppCSS} scope=".chat-app" />}
             {/* The Main Content Area */}
             <div className="chat-main-content relative flex-1 flex flex-col overflow-hidden" {...(activeSession || activeMascot ? { "data-covered-by-room": "" } : {})}>
-                {activeTab === "messages" && <ChatMessageList onCloseApp={onClose} activeSession={activeSession} onSelectSession={(session) => { setActiveMascot(false); setActiveSession(session); }} onSelectMascot={handleSelectMascot} />}
+                {(activeTab === "messages" || fromDiagnostics) && <div className={activeTab === "messages" ? "flex flex-1 min-h-0 flex-col" : "hidden"}>
+                <ChatMessageList onCloseApp={onClose} activeSession={activeSession} onSelectSession={(session) => { setActiveMascot(false); setActiveSession(session); }} onSelectMascot={handleSelectMascot}
+                    diagnostics={showDiagnostics && renderDiagnostics()}
+                    onCloseDiagnostics={() => setShowDiagnostics(false)} onOpenDiagnostics={() => {
+                    setImageDiagnosticTarget(undefined);
+                    setDiagnosticRequest(undefined);
+                    setShowDiagnostics(true);
+                }} />
+                </div>}
                 {activeTab === "contacts" && (
                     <ChatContactsList
                         onCloseApp={onClose}
@@ -262,22 +354,35 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
                         }}
                     />
                 )}
-                {activeTab === "feeds" && <MomentsFeed onCloseApp={onClose} />}
-                {activeTab === "me" && <UserProfilePanel onClose={() => setActiveTab("messages")} />}
+                {activeTab === "feeds" && <MomentsFeed
+                    onCloseApp={fromDiagnostics ? () => { setFromDiagnostics(false); setActiveTab("messages"); } : onClose}
+                    diagnosticPostId={diagnosticPostId}
+                    onDiagnosticPostHandled={() => setDiagnosticPostId(undefined)}
+                    onOpenPhotoDiagnostics={postId => {
+                        setImageDiagnosticTarget({ kind: "moment", sessionId: "", objectId: postId });
+                    }}
+                />}
+                {activeTab === "me" && <UserProfilePanel onClose={() => setActiveTab("messages")}
+                    onOpenDiagnosticRequest={(roundId, requestId) => {
+                        setActiveTab("messages");
+                        setImageDiagnosticTarget(undefined);
+                        setDiagnosticRequest({ roundId, requestId });
+                        setShowDiagnostics(true);
+                    }} />}
             </div>
 
             {/* Bottom Navigation Bar — hide when inside a chat room */}
             <nav className="chat-tab-bar chat-bottom-glass-bar" data-ui="nav" style={{ display: activeSession || activeMascot || hideTabBar ? "none" : undefined }}>
                 <button
                     className={`chat-tab ${activeTab === "messages" ? "chat-tab-active" : ""}`}
-                    onClick={() => setActiveTab("messages")}
+                    onClick={() => { setFromDiagnostics(false); setActiveTab("messages"); }}
                 >
                     <MessageCircleIcon active={activeTab === "messages"} />
                     <span style={{ fontSize: "calc(10px*var(--app-text-scale,1))", color: activeTab === "messages" ? undefined : "var(--c-text)" }}>消息</span>
                 </button>
                 <button
                     className={`chat-tab ${activeTab === "contacts" ? "chat-tab-active" : ""}`}
-                    onClick={() => setActiveTab("contacts")}
+                    onClick={() => { setFromDiagnostics(false); setActiveTab("contacts"); }}
                 >
                     <UsersIcon active={activeTab === "contacts"} />
                     <span style={{ fontSize: "calc(10px*var(--app-text-scale,1))", color: activeTab === "contacts" ? undefined : "var(--c-text)" }}>联系人</span>
@@ -291,18 +396,22 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
                 </button>
                 <button
                     className={`chat-tab ${activeTab === "me" ? "chat-tab-active" : ""}`}
-                    onClick={() => setActiveTab("me")}
+                    onClick={() => { setFromDiagnostics(false); setActiveTab("me"); }}
                 >
                     <MeIcon active={activeTab === "me"} />
                     <span style={{ fontSize: "calc(10px*var(--app-text-scale,1))", color: activeTab === "me" ? undefined : "var(--c-text)" }}>主页</span>
                 </button>
             </nav>
 
+            {imageDiagnosticTarget && renderDiagnostics(imageDiagnosticTarget)}
+
             {/* Chat Rooms — all visited sessions stay mounted, only active one is visible */}
             {[...visitedSessions.values()].map(sess => (
                 <div key={sess.id} style={{ display: activeSession?.id === sess.id ? undefined : 'none' }} className="chat-room-layer absolute inset-0">
                     <ChatRoom
                         session={sess}
+                        diagnosticTarget={activeSession?.id === sess.id && diagnosticTarget?.sessionId === sess.id ? diagnosticTarget : undefined}
+                        onDiagnosticTargetHandled={() => setDiagnosticTarget(undefined)}
                         onBack={() => setActiveSession(null)}
                         onDeleted={() => {
                             // 会话已删除：把缓存的聊天室一并卸载，避免僵尸挂载

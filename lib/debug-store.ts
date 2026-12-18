@@ -9,6 +9,7 @@ export type DebugPromptSnapshot = {
     origin?: "preview" | "request";
     requestStats?: ReturnType<typeof import("./prompt-request-stats").measurePromptRequest>;
     id: string;
+    diagnosticRequestId?: string;
     timestamp: string;
     requestKind: "completion" | "native-tools" | "native-tools-stream";
     provider: string;
@@ -26,6 +27,8 @@ export type DebugPromptSnapshot = {
 let _state: DebugChatState = null;
 const _listeners = new Set<() => void>();
 let _promptSnapshot: DebugPromptSnapshot | null = null;
+let _sentRequest: { id: string; body?: string; chars: number; messages?: DebugPromptSnapshot["messages"] } | null = null;
+export const LATEST_REQUEST_BODY_LIMIT = 500_000;
 const _promptListeners = new Set<() => void>();
 
 export function setDebugChatState(s: DebugChatState): void {
@@ -54,4 +57,18 @@ export function getDebugPromptSnapshot(): DebugPromptSnapshot | null {
 export function subscribeDebugPromptSnapshot(fn: () => void): () => void {
     _promptListeners.add(fn);
     return () => { _promptListeners.delete(fn); };
+}
+
+export function associateSentRequest(id: string, body: string, snapshotId?: string) {
+    const snapshot = _promptSnapshot;
+    const matches = snapshot?.origin === "request" && snapshot.id === snapshotId;
+    _sentRequest = {
+        id, body: body.length <= LATEST_REQUEST_BODY_LIMIT ? body : undefined, chars: body.length,
+        messages: matches && body.length <= LATEST_REQUEST_BODY_LIMIT ? snapshot.messages : undefined,
+    };
+    if (matches) setDebugPromptSnapshot({ ...snapshot, diagnosticRequestId: id });
+}
+
+export function getSentRequest(id: string) {
+    return _sentRequest?.id === id ? _sentRequest : undefined;
 }

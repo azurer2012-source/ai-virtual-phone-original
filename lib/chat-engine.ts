@@ -57,10 +57,13 @@ import {
 } from "./llm-provider-adapter";
 import { setDebugPromptSnapshot, type DebugPromptSnapshot } from "./debug-store";
 import { extractFinishReason } from "./api-helpers";
-import { fetchLlmPayload } from "./llm-http";
+import type { ChatDiagnosticTrace } from "./chat-diagnostic-trace";
+import { diagnosticRequestId, fetchLlmPayload, markDiagnosticResponseCaptured } from "./llm-http";
+import { ChatEngineError } from "./chat-reply-error";
 import { loadMemoryConfig, incrementEventCounter } from "./memory-storage";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
 import { formatCoreMemories, formatLongTermMemories } from "./memory-injector";
+import { excerpt, memoryCapture, memorySelection } from "./memory-diagnostics";
 import { maybeRunSummarization } from "./memory-summarizer";
 import { prepareShortTermContext } from "./short-term-assembler";
 import { parseActionTags, dispatchActions } from "./action-parser";
@@ -80,6 +83,9 @@ import { getPromptTimestampOptionsForTimeContext } from "./prompt-time";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import { pushApiLog } from "./api-log-store";
 export { getApiLogs, clearApiLogs, type DebugInfo } from "./api-log-store";
+function pushRequestApiLog(response: Response, entry: Parameters<typeof pushApiLog>[0]) {
+    if (pushApiLog(entry)) markDiagnosticResponseCaptured(response);
+}
 import { stripStateAndInnerForPrompt } from "./prompt-sanitizer";
 import { getInternalCapability, getInternalCapabilitySubToolDefinitions } from "./internal-capability-storage";
 import { isMediaStoreRef, loadMediaBlob } from "./media-cache-storage";
@@ -96,12 +102,7 @@ import { armShortcutContinuation, SHORTCUT_VISION_OFF_NOTE, type ShortcutContinu
 
 
 
-export class ChatEngineError extends Error {
-    constructor(message: string) {
-        super(message);
-        this.name = "ChatEngineError";
-    }
-}
+export { ChatEngineError } from "./chat-reply-error";
 
 const LLM_IMAGE_MAX_SIDE = 512;
 const LLM_IMAGE_JPEG_QUALITY = 0.72;
@@ -353,6 +354,7 @@ import { proactiveApi } from "./proactive-api";
 import { beginWindow, type WindowJob } from "./history-window";
 type ChatPromptBuildOptions = {
     historyJob?: WindowJob;
+    trace?: ChatDiagnosticTrace;
     followUpCount?: number;
     followUpDelay?: number;
     timedWakeElapsedMinutes?: number;
@@ -810,6 +812,7 @@ export async function sendLLMStreamRequest(
         appTags?: string[];
         followUpCount?: number;
         debugSessionId?: string;
+        trace?: ChatDiagnosticTrace;
         signal?: AbortSignal;
     },
     callbacks?: ChatCompletionStreamCallbacks,
@@ -827,18 +830,18 @@ export async function sendLLMStreamRequest(
     } : undefined;
     const requestMessages = toLlmRequestMessages(afterPlugins.messages);
     const request = buildProviderRequest(config, effectivePreset, requestMessages, { stream: true });
-    publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion" });
+    const promptSnapshot = publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion" });
     const llmAbort = new AbortController();
     const llmTimeout = setTimeout(() => llmAbort.abort(), 500_000);
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
 
     try {
         const startedAt = Date.now();
-        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId });
+        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId, trace: options?.trace, promptSnapshotId: promptSnapshot.id });
         if (!response.ok) {
             const errorText = await response.text();
             const requestId = response.headers.get("x-float-request-id");
-            throw new ChatEngineError(`API Stream Error ${response.status}: ${errorText}${requestId ? `（请求编号 ${requestId}）` : ""}`);
+            throw new ChatEngineError(`API Stream Error ${response.status}: ${errorText}${requestId ? `（请求编号 ${requestId}）` : ""}`, { httpStatus: response.status });
         }
         // 流式路径收集思维链原文：readSseStream 只通过 onReasoningDelta 回调透传，
         // 不额外包一层的话日志里就只有清洗后的回复正文，思维链被吞。
@@ -869,9 +872,10 @@ export async function sendLLMStreamRequest(
             ...m,
             content: typeof m.content === "string" ? m.content : "[vision: 含图片的多模态消息]",
         }));
-        pushApiLog({
+        pushRequestApiLog(response, {
             characterName: meta?.characterName,
             ...apiLogChannelFor(options),
+            diagnosticRequestId: diagnosticRequestId(response),
             model: config.defaultModel,
             messages: sanitizedMessages,
             rawResponse: rawOutput,
@@ -895,7 +899,7 @@ export async function sendLLMStreamRequest(
     } catch (error: unknown) {
         if (error instanceof DOMException && (error as DOMException).name === "AbortError") {
             if (options?.signal?.aborted) throw error;
-            throw new ChatEngineError("AI 流式回复超时（500秒），请重试。");
+            throw new ChatEngineError("AI 流式回复超时（500秒），请重试。", { timedOut: true });
         }
         if (error instanceof ChatEngineError) throw error;
         const detail = error instanceof Error ? error.message : String(error);
@@ -931,6 +935,7 @@ export async function sendLLMRequestPreferStream(
             appTags: options?.appTags,
             followUpCount: options?.followUpCount,
             debugSessionId: options?.debugSessionId,
+            trace: options?.trace,
             signal: options?.signal,
         }, {
             onDelta: () => { received = true; },
@@ -966,6 +971,8 @@ export async function sendLLMRequest(
         appTags?: string[];
         followUpCount?: number;
         debugSessionId?: string;
+        trace?: ChatDiagnosticTrace;
+        momentTask?: { requestId?: string };
         signal?: AbortSignal;
     },
 ): Promise<string> {
@@ -974,7 +981,7 @@ export async function sendLLMRequest(
     const effectivePreset = afterPlugins.preset;
     const requestMessages = toLlmRequestMessages(afterPlugins.messages);
     const request = buildProviderRequest(config, effectivePreset, requestMessages);
-    publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion" });
+    const promptSnapshot = publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion" });
     const requestBodyJson = JSON.stringify(request.body);
     const requestBodySize = requestBodyJson.length;
     const requestTokenEstimate = Math.ceil(requestBodySize / 3);
@@ -1005,11 +1012,12 @@ export async function sendLLMRequest(
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
 
     try {
-        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId });
+        if (options?.momentTask) options.momentTask.requestId = promptSnapshot.id;
+        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId, trace: options?.trace, promptSnapshotId: promptSnapshot.id });
 
         if (!response.ok) {
             const errorText = await response.text();
-            throw new ChatEngineError(`API Error ${response.status}: ${errorText}`);
+            throw new ChatEngineError(`API Error ${response.status}: ${errorText}`, { httpStatus: response.status });
         }
 
         const data = await response.json();
@@ -1048,9 +1056,10 @@ export async function sendLLMRequest(
             ...m,
             content: typeof m.content === "string" ? m.content : "[vision: 含图片的多模态消息]",
         }));
-        pushApiLog({
+        pushRequestApiLog(response, {
             characterName: meta?.characterName,
             ...apiLogChannelFor(options),
+            diagnosticRequestId: diagnosticRequestId(response) ?? options?.momentTask?.requestId,
             model: config.defaultModel,
             messages: sanitizedMessages,
             rawResponse: rawOutput,
@@ -1071,7 +1080,7 @@ export async function sendLLMRequest(
         return applyOutputRegex(rawOutput, regexes, { macroEngine, activeTags });
     } catch (error: unknown) {
         if (error instanceof DOMException && (error as DOMException).name === "AbortError") {
-            throw new ChatEngineError("AI 回复超时（500秒），请重试。");
+            throw new ChatEngineError("AI 回复超时（500秒），请重试。", { timedOut: true });
         }
         if (error instanceof ChatEngineError) throw error;
         const detail = error instanceof Error ? error.message : String(error);
@@ -1158,6 +1167,7 @@ export async function sendLLMToolStreamRequest(
         appTags?: string[];
         followUpCount?: number;
         debugSessionId?: string;
+        trace?: ChatDiagnosticTrace;
         signal?: AbortSignal;
         /** 单次最大输出 token：按调用覆盖预设值（工坊输出护栏用） */
         maxTokens?: number;
@@ -1169,7 +1179,7 @@ export async function sendLLMToolStreamRequest(
     const afterPlugins = await applyChatPluginLlmRequest(preset, messages, pluginPurpose, options?.debugSessionId);
     const effectivePreset = afterPlugins.preset;
     const request = buildProviderRequest(config, effectivePreset, afterPlugins.messages, { tools, stream: true, maxTokens: options?.maxTokens });
-    publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "native-tools-stream", tools });
+    const promptSnapshot = publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "native-tools-stream", tools });
     const llmAbort = new AbortController();
     const llmTimeout = setTimeout(() => llmAbort.abort(), 500_000);
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
@@ -1184,12 +1194,12 @@ export async function sendLLMToolStreamRequest(
     const firedToolCallStarts = new Set<number>();
 
     try {
-        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId });
+        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId, trace: options?.trace, promptSnapshotId: promptSnapshot.id });
 
         if (!response.ok) {
             const errorText = await response.text();
             const requestId = response.headers.get("x-float-request-id");
-            throw new ChatEngineError(`API Tool Stream Error ${response.status}: ${errorText}${requestId ? `（请求编号 ${requestId}）` : ""}`);
+            throw new ChatEngineError(`API Tool Stream Error ${response.status}: ${errorText}${requestId ? `（请求编号 ${requestId}）` : ""}`, { httpStatus: response.status });
         }
         if (!response.body) throw new ChatEngineError("原生动作流式响应没有 body。");
 
@@ -1280,9 +1290,10 @@ export async function sendLLMToolStreamRequest(
         }));
         const { calls: toolCalls, truncatedNames } = finalizeStreamToolCalls(toolDrafts);
         const logEntryRaw = JSON.stringify({ content, reasoning, toolCalls, raw: rawResponse });
-        pushApiLog({
+        pushRequestApiLog(response, {
             characterName: meta?.characterName,
             ...apiLogChannelFor(options),
+            diagnosticRequestId: diagnosticRequestId(response),
             model: config.defaultModel,
             messages: sanitizedMessages,
             rawResponse: logEntryRaw,
@@ -1306,7 +1317,7 @@ export async function sendLLMToolStreamRequest(
     } catch (error: unknown) {
         if (error instanceof DOMException && error.name === "AbortError") {
             if (options?.signal?.aborted) throw error;
-            throw new ChatEngineError("AI 原生动作流式回复超时（500秒），请重试。");
+            throw new ChatEngineError("AI 原生动作流式回复超时（500秒），请重试。", { timedOut: true });
         }
         if (error instanceof ChatEngineError) throw error;
         const detail = error instanceof Error ? error.message : String(error);
@@ -1331,6 +1342,7 @@ export async function sendLLMToolRequest(
         appTags?: string[];
         followUpCount?: number;
         debugSessionId?: string;
+        trace?: ChatDiagnosticTrace;
         signal?: AbortSignal;
     },
 ): Promise<LLMToolRequestResult> {
@@ -1338,17 +1350,17 @@ export async function sendLLMToolRequest(
     const afterPlugins = await applyChatPluginLlmRequest(preset, messages, pluginPurpose, options?.debugSessionId);
     const effectivePreset = afterPlugins.preset;
     const request = buildProviderRequest(config, effectivePreset, afterPlugins.messages, { tools });
-    publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "native-tools", tools });
+    const promptSnapshot = publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "native-tools", tools });
     const llmAbort = new AbortController();
     const llmTimeout = setTimeout(() => llmAbort.abort(), 500_000);
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
 
     try {
-        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId });
+        const response = await fetchLlmPayload(request, { signal: llmAbort.signal, diagnosticSessionId: options?.debugSessionId, trace: options?.trace, promptSnapshotId: promptSnapshot.id });
 
         if (!response.ok) {
             const errorText = await response.text();
-            throw new ChatEngineError(`API Tool Error ${response.status}: ${errorText}`);
+            throw new ChatEngineError(`API Tool Error ${response.status}: ${errorText}`, { httpStatus: response.status });
         }
 
         const data = await response.json();
@@ -1383,9 +1395,10 @@ export async function sendLLMToolRequest(
             toolCalls: parsed.toolCalls,
             raw: parsed.raw,
         });
-        pushApiLog({
+        pushRequestApiLog(response, {
             characterName: meta?.characterName,
             ...apiLogChannelFor(options),
+            diagnosticRequestId: diagnosticRequestId(response),
             model: config.defaultModel,
             messages: sanitizedMessages,
             rawResponse,
@@ -1413,7 +1426,7 @@ export async function sendLLMToolRequest(
     } catch (error: unknown) {
         if (error instanceof DOMException && error.name === "AbortError") {
             if (options?.signal?.aborted) throw error;
-            throw new ChatEngineError("AI 原生动作回复超时（500秒），请重试。");
+            throw new ChatEngineError("AI 原生动作回复超时（500秒），请重试。", { timedOut: true });
         }
         if (error instanceof ChatEngineError) throw error;
         const detail = error instanceof Error ? error.message : String(error);
@@ -1870,7 +1883,7 @@ export async function buildChatPromptMessages(
     const apiConfigs = loadApiConfigs();
     const bound = apiConfigs.find(c => c.id === activeSlot.apiConfigId);
     const config = resolvedAppId === "chat" && !session.isGroup && !options?.promptProfile
-        ? proactiveApi(bound, apiConfigs, options?.appTags) : bound;
+        ? proactiveApi(bound, apiConfigs, options?.appTags, options?.trace?.setProactiveApiMode) : bound;
     if (!config && !activeSlot.apiConfigId) {
         throw new ChatEngineError(`No API Configuration bound for ${character.name}. Please go to Settings -> Chat to assign one.`);
     }
@@ -1960,9 +1973,12 @@ export async function buildChatPromptMessages(
         }
     }
 
+    const trace = resolvedAppId === "chat" && !session.isGroup && !options?.promptProfile ? options?.trace : undefined;
+    const longReport = trace && memorySelection(memConfig.longTermTokenBudget);
+    const coreReport = trace && memorySelection(memConfig.coreMemoryTokenBudget);
     const [memResults, coreResults, musicLocal, musicCloud] = await Promise.all([
-        retrieveMemoriesForPrompt(character.id, wbActivationContext, memConfig).catch(() => null),
-        retrieveCoreMemoriesForPrompt(character.id, memConfig).catch(() => null),
+        retrieveMemoriesForPrompt(character.id, wbActivationContext, memConfig, longReport).catch(() => null),
+        retrieveCoreMemoriesForPrompt(character.id, memConfig, coreReport).catch(() => null),
         buildMusicLocalMacro(),
         buildMusicCloudMacro(),
     ]);
@@ -2039,6 +2055,15 @@ export async function buildChatPromptMessages(
         offlineSummaryTag: preset?.story_summary_tag?.trim() || "summary",
         nativeToolHistory: usesNativeActions,
     };
+    if (trace && longReport && coreReport) {
+        longReport.excerpts = memResults?.map(excerpt) ?? [];
+        coreReport.excerpts = coreResults?.map(excerpt) ?? [];
+        assembly.onMemoryBlock = (identifier, block) => {
+            const report = identifier === "memoryCore" ? coreReport : longReport;
+            report.blocks.add(block);
+        };
+        trace.setMemoryCapture(memoryCapture(longReport, coreReport));
+    }
     const llmMessages = assemblePromptPayload(assembly);
     if (draft && alternate) {
         try {
@@ -2136,7 +2161,7 @@ export type OfflineChatCompletionResult = ParsedOfflineResponse & {
 export async function generateOfflineChatCompletion(
     session: ChatSession,
     history: ChatMessage[],
-    options?: { historyJob?: WindowJob; signal?: AbortSignal; onStreamDelta?: (delta: string) => void; onToolNotice?: (notice: string) => void },
+    options?: { historyJob?: WindowJob; trace?: ChatDiagnosticTrace; signal?: AbortSignal; onStreamDelta?: (delta: string) => void; onToolNotice?: (notice: string) => void },
 ): Promise<OfflineChatCompletionResult> {
     const { llmMessages, character, config, preset, regexes, userIdentity } = await buildChatPromptMessages(
         session,
@@ -2145,6 +2170,7 @@ export async function generateOfflineChatCompletion(
             appTags: ["chat", "offline"],
             excludeOfflineSessionId: session.id,
             historyJob: options?.historyJob,
+            trace: options?.trace,
         },
     );
     const summaryTag = preset?.story_summary_tag?.trim() || "summary";
@@ -2155,6 +2181,7 @@ export async function generateOfflineChatCompletion(
     const requestOptions = {
         appTags: ["chat", "offline"],
         debugSessionId: session.id,
+        trace: options?.trace,
         signal: options?.signal,
         onReasoning: (t: string) => { reasoning = t; },
     };
@@ -2200,21 +2227,27 @@ export async function generateOfflineChatCompletion(
         });
         let failed = false;
         for (const call of result.toolCalls) {
+            const diagnostic = options?.trace?.startStep("tool");
             throwIfAborted(options?.signal);
             const loader = bundle.loaderMap.get(call.name);
             const name = bundle.nameMap.get(call.name);
             const source = obTools.find(tool => nativeToolSourceKey(tool) === bundle.realToolSourceMap.get(call.name));
             const server = obServers.find(server => server.enabled && server.id === source?.sourceId);
             let content: string;
+            let success = true;
             if (loader) {
+                diagnostic?.identifyTool("loader");
                 expandedSources = touchNativeExpandedToolSource(expandedSources, loader.sourceKey);
                 content = formatNativeLoaderToolResult(loader.label);
                 options?.onToolNotice?.(`✓ ${content}`);
             } else {
                 options?.onToolNotice?.(`${character.name} 正在调用 OB · ${name || call.name}…`);
-                const outcome = server && name && source?.mcpTools?.some(tool => tool.name === name)
-                    ? await executeMcpTool(server, name, call.args, options?.signal, true, character.id)
+                const allowed = server && name && source?.mcpTools?.some(tool => tool.name === name);
+                diagnostic?.identifyTool(allowed ? "mcp" : "unknown");
+                const outcome = allowed
+                    ? await executeMcpTool(server, name, call.args, options?.signal, true, character.id, diagnostic)
                     : { name: call.name, success: false, error: "线下模式仅允许调用已提供的 OB 工具。" };
+                success = outcome.success;
                 failed ||= !outcome.success;
                 content = formatNativeChatToolResult(outcome);
                 throwIfAborted(options?.signal);
@@ -2223,6 +2256,8 @@ export async function generateOfflineChatCompletion(
                     : `✗ OB · ${outcome.name}：${outcome.error || "调用失败"}`);
             }
             requestMessages.push({ role: "tool", name: call.name, toolCallId: call.id, content });
+            diagnostic?.finish(success ? "complete" : "failed", { resultLength: content.length });
+            if (diagnostic) options?.trace?.returned(diagnostic.id);
         }
         if (failed) break;
     }
@@ -2234,6 +2269,7 @@ export async function generateOfflineChatCompletion(
             appId: "chat",
             appTags: ["chat", "offline"],
             debugSessionId: session.id,
+            trace: options?.trace,
             signal: options?.signal,
         }, {
             onDelta: (text) => options?.onStreamDelta?.(text),
@@ -2353,6 +2389,7 @@ async function generateNativeChatCompletion(
                         appTags: requestAppTags,
                         followUpCount: options?.followUpCount,
                         debugSessionId: session.id,
+                        trace: options?.trace,
                         signal: options?.signal,
                     },
                     {
@@ -2376,6 +2413,7 @@ async function generateNativeChatCompletion(
                         appTags: requestAppTags,
                         followUpCount: options?.followUpCount,
                         debugSessionId: session.id,
+                        trace: options?.trace,
                         signal: options?.signal,
                     },
                 );
@@ -2436,6 +2474,11 @@ async function generateNativeChatCompletion(
             .map(call => ({ call, loader: nativeBundle.loaderMap.get(call.name) }))
             .filter((item): item is { call: LlmToolCall; loader: { sourceKey: string; label: string } } => Boolean(item.loader));
         const realNativeCalls = result.toolCalls.filter(call => !nativeBundle.loaderMap.has(call.name));
+        const toolDiagnostics = new Map(result.toolCalls.map(call => {
+            const step = options?.trace?.startStep("tool");
+            if (nativeBundle.loaderMap.has(call.name)) step?.identifyTool("loader");
+            return [call.id, step] as const;
+        }));
         const textCalls = realNativeCalls.map((call) => nativeChatToolCallToTextCall(call, nativeBundle));
         const displayedActionNames = [
             ...loaderCalls.map(item => `展开「${item.loader.label}」动作说明`),
@@ -2456,6 +2499,7 @@ async function generateNativeChatCompletion(
                     characterId: session.contactId,
                     sourceEngine: "chat",
                     signal: options?.signal,
+                    diagnosticSteps: realNativeCalls.map(call => toolDiagnostics.get(call.id)),
                     onShortcutCommandCreated: onlyNativeCall ? async command => {
                         const resultMarker = `__FLOAT_SHORTCUT_RESULT_${command.id}__`;
                         const wantsImage = command.resultMode === "image";
@@ -2579,6 +2623,9 @@ async function generateNativeChatCompletion(
         for (const outcome of outcomes) {
             throwIfAborted(options?.signal);
             const nativeCall = outcome.nativeCall;
+            const diagnostic = toolDiagnostics.get(nativeCall.id);
+            diagnostic?.finish(outcome.result.success ? "complete" : "failed", { resultLength: outcome.formattedContent.length });
+            if (diagnostic) options?.trace?.returned(diagnostic.id);
             callbacks?.onNativeToolResult?.({
                 toolCallId: nativeCall.id,
                 name: nativeCall.name,
@@ -2803,6 +2850,7 @@ async function generateChatCompletionCore(
                     appTags: requestAppTags,
                     followUpCount: options?.followUpCount,
                     debugSessionId: session.id,
+                    trace: options?.trace,
                     signal: options?.signal,
                 }, {
                     onDelta: (text) => callbacks?.onStreamDelta?.(text),
@@ -2817,6 +2865,7 @@ async function generateChatCompletionCore(
                     appTags: requestAppTags,
                     followUpCount: options?.followUpCount,
                     debugSessionId: session.id,
+                    trace: options?.trace,
                     signal: options?.signal,
                     // 预设开启「线上标签解析」时不透传原生思维链（改由下方标签提取）
                     onReasoning: onlineThinking.enabled ? undefined : callbacks?.onReasoning,
@@ -2893,6 +2942,8 @@ async function generateChatCompletionCore(
         if (toolFetches.length > 0) {
             for (const fetch of toolFetches) {
                 throwIfAborted(options?.signal);
+                const diagnostic = options?.trace?.startStep("tool");
+                diagnostic?.identifyTool("loader");
                 const actorName = fetch.actor || character.name;
                 const toolNotice = `${actorName}正在获取「${fetch.name}」指令...`;
                 callbacks?.onToolNotice?.(toolNotice);
@@ -2916,6 +2967,10 @@ async function generateChatCompletionCore(
                     { role: "assistant", content: assistantForToolContext, _debugMeta: { _fromHistory: true } },
                     { role: "user", content: schemaContent, _debugMeta: { _fromHistory: true } },
                 );
+                if (diagnostic) {
+                    diagnostic.finish(tool ? "complete" : "failed", { resultLength: schemaContent.length });
+                    options?.trace?.returned(diagnostic.id);
+                }
             }
             continue; // Next round — LLM will now call the tool with params
         }
@@ -2926,6 +2981,7 @@ async function generateChatCompletionCore(
             const toolNotice = `${actorName}正在${toolCalls.map(t => t.name).join("、")}...`;
             callbacks?.onToolNotice?.(toolNotice);
 
+            const toolDiagnostics = toolCalls.map(() => options?.trace?.startStep("tool"));
             let results: Awaited<ReturnType<typeof executeToolCalls>>;
             try {
                 const onlyToolCall = toolCalls.length === 1 ? toolCalls[0] : undefined;
@@ -2935,6 +2991,7 @@ async function generateChatCompletionCore(
                     characterId: session.contactId,
                     sourceEngine: "chat",
                     signal: options?.signal,
+                    diagnosticSteps: toolDiagnostics,
                     onShortcutCommandCreated: onlyToolCall ? async command => {
                         const resultMarker = `__FLOAT_SHORTCUT_RESULT_${command.id}__`;
                         const wantsImage = command.resultMode === "image";
@@ -2986,6 +3043,13 @@ async function generateChatCompletionCore(
             if (toolResultContent && resultsForContinuation.length > 0) {
                 throwIfAborted(options?.signal);
                 callbacks?.onToolResult?.(toolResultContent, { toolExecutionId });
+                results.forEach((result, index) => {
+                    const step = toolDiagnostics[index];
+                    if (step && result.persistToHistory !== false) {
+                        step.finish(result.success ? "complete" : "failed", { resultLength: formatToolResults([result]).length });
+                        options?.trace?.returned(step.id);
+                    }
+                });
                 const idx = findInsertIdx();
                 const insertions: LLMMessage[] = [
                     { role: "assistant", content: assistantForToolContext, _debugMeta: { _fromHistory: true } },
@@ -3030,6 +3094,7 @@ async function generateChatCompletionCore(
                             appTags: requestAppTags,
                             followUpCount: options?.followUpCount,
                             debugSessionId: session.id,
+                            trace: options?.trace,
                             signal: options?.signal,
                         }, {
                             onDelta: (text) => callbacks?.onStreamDelta?.(text),
@@ -3044,6 +3109,7 @@ async function generateChatCompletionCore(
                             appTags: requestAppTags,
                             followUpCount: options?.followUpCount,
                             debugSessionId: session.id,
+                            trace: options?.trace,
                             signal: options?.signal,
                             onReasoning: onlineThinking.enabled ? undefined : callbacks?.onReasoning,
                         });

@@ -314,6 +314,7 @@ export async function armFollowUpBailout(
                         appId: "chat",
                         appTags: ["chat", "text", "followup"],
                         followUpCount: count,
+                        diagnosticAnchorMessageId: latestSchedule.diagnosticAnchorMessageId,
                     },
                 },
             }),
@@ -462,6 +463,7 @@ export async function armIdleReconnectBailout(rule: IdleReconnectRule): Promise<
                 appTags: ["chat", "text", "idle_wake"],
                 armAt: new Date(fireAt).toISOString(),
                 idleReconnect: { ruleId: rule.id, firedAt: fireAt },
+                diagnosticAnchorMessageId: lastUser.id,
                 ...(remaining > 0 ? { idleRepeat: { intervalMs, remaining, quietWin: buildQuietWindowMeta() } } : {}),
             },
         });

@@ -1,0 +1,35 @@
+import { isToolAnomaly, type ChatDiagnostic, type DiagnosticStep } from "./chat-diagnostic-trace";
+import type { ImageDiagnostic } from "./image-diagnostics";
+
+export function failedStep(step: DiagnosticStep) {
+    if (step.result === "cancelled" || step.result === "skipped") return false;
+    if (step.kind === "tool") return isToolAnomaly(step);
+    return (step.http ?? 0) >= 400 ||
+        ["failed", "http_error", "network_error", "interrupted", "empty", "no_output"].includes(step.result ?? "");
+}
+
+// A round-level failure is only a fallback. Never infer a second failure from a successful sibling.
+export function roundIssues(round: ChatDiagnostic): (DiagnosticStep | undefined)[] {
+    if (round.outcome === "cancelled") return [];
+    const failures = round.steps.filter(failedStep);
+    if (failures.length) return failures;
+    // Partial is derived from step results, including cancellations and diagnostic read limits.
+    return round.outcome === "failed" || round.outcome === "no_output" ? [undefined] : [];
+}
+
+export function unresolvedImages(images: ImageDiagnostic[]) {
+    const byId = new Map(images.map(image => [image.id, image]));
+    const superseded = new Set<string>();
+    for (const image of images) {
+        if (image.outcome !== "complete" && image.outcome !== "failed") continue;
+        let parent = image.retryOf;
+        while (parent && !superseded.has(parent)) {
+            const previous = byId.get(parent);
+            if (!previous || previous.kind !== image.kind || previous.sessionId !== image.sessionId ||
+                previous.objectId !== image.objectId || previous.attempt >= image.attempt) break;
+            superseded.add(parent);
+            parent = previous.retryOf;
+        }
+    }
+    return images.filter(image => image.outcome === "failed" && !superseded.has(image.id));
+}

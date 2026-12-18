@@ -17,8 +17,10 @@ import {
     createResponseBatchId,
     getLatestCharacterStateValues,
 } from "./chat-storage";
-import type { ChatMessage, StateValue } from "./chat-storage";
+import type { ChatMessage, FollowUpSchedule, StateValue } from "./chat-storage";
 import { generateChatCompletion, flattenCompletionResult } from "./chat-engine";
+import type { ChatDiagnosticTrace } from "./chat-diagnostic-trace";
+import { startLocalProactiveDiagnostic } from "./proactive-diagnostics";
 import { armFollowUpBailout, armIdleReconnectBailout, cancelBailoutKey, cancelBailoutPrefix, cancelFollowUpBailout, startBailoutHeartbeat } from "./push-bailout-client";
 import { isWithinPushQuietHours } from "./push-client";
 import {
@@ -199,7 +201,9 @@ export function scheduleFollowUp(sessionId: string, count: number, stateValues?:
     const delaySec = Math.round(config.anxietyMaxDelay + t * (config.anxietyMinDelay - config.anxietyMaxDelay));
     const fireAt = Date.now() + delaySec * 1000;
     console.log(`[FollowUp] Anxiety-driven: value=${anxietyEntry.value}, delay=${delaySec}s, session=${sessionId}, count=${count}`);
-    saveFollowUpSchedule({ sessionId, fireAt, count, delaySec });
+    const previousMessage = [...loadChatMessages(sessionId)].reverse().find(message =>
+        message.role === "assistant" && message.mediaType !== "tool_call" && (message.content.trim() || message.mediaType));
+    saveFollowUpSchedule({ sessionId, fireAt, count, delaySec, diagnosticAnchorMessageId: previousMessage?.id });
     // 离线推送兜底：把本轮追问的完整请求快照预约到服务端，App 被杀时由服务端接管
     void armFollowUpBailout(sessionId, count, delaySec, fireAt);
 }
@@ -318,7 +322,7 @@ async function saveBackgroundCompletionRounds(
     currentCount: number,
     followUpIndex: number | undefined,
     contextMessages: ChatMessage[],
-    options?: { senderCharacterId?: string; senderName?: string; silent?: boolean },
+    options?: { senderCharacterId?: string; senderName?: string; silent?: boolean; trace?: ChatDiagnosticTrace },
 ): Promise<{ hasVisible: boolean; newCount: number; stateValues: StateValue[] }> {
     let hasVisible = false;
     let newCount = currentCount;
@@ -420,7 +424,7 @@ function pollMenstrualPeriodCare(now: number) {
     }
 }
 
-async function fireFollowUp(sched: { sessionId: string; count: number; delaySec?: number }) {
+async function fireFollowUp(sched: FollowUpSchedule) {
     if (sched.count >= MAX_FOLLOW_UPS) {
         clearFollowUpSchedule(sched.sessionId);
         return;
@@ -428,6 +432,8 @@ async function fireFollowUp(sched: { sessionId: string; count: number; delaySec?
 
     firingSet.add(sched.sessionId);
     clearFollowUpSchedule(sched.sessionId); // clear before firing
+    let trace: ChatDiagnosticTrace | undefined;
+    let diagnosticOutcome: "complete" | "no_output" | "failed" | "cancelled" = "failed";
 
     try {
         const sessions = loadChatSessions();
@@ -465,6 +471,10 @@ async function fireFollowUp(sched: { sessionId: string; count: number; delaySec?
 
         const nowMs = Date.now();
         const finalSilenceSec = Math.round((nowMs - lastUserTime) / 1000);
+        trace = startLocalProactiveDiagnostic(session.id, sched.diagnosticAnchorMessageId, {
+            kind: "followup", characterId: session.isGroup ? undefined : session.contactId, followUpNumber: count,
+            silenceSeconds: lastUserMsg && Number.isFinite(finalSilenceSec) ? Math.max(0, finalSilenceSec) : undefined,
+        });
         const messagesWithHint: ChatMessage[] = [
             ...annotatedMessages,
             {
@@ -489,7 +499,7 @@ async function fireFollowUp(sched: { sessionId: string; count: number; delaySec?
             rounds = await generateBackgroundCompletionRounds(
                 session,
                 messagesWithHint,
-                { followUpCount: count, followUpDelay: sched.delaySec ?? 60, appTags: ["chat", "text", "followup"] },
+                { followUpCount: count, followUpDelay: sched.delaySec ?? 60, appTags: ["chat", "text", "followup"], trace },
             );
         } finally {
             stopBailoutHeartbeat();
@@ -499,10 +509,12 @@ async function fireFollowUp(sched: { sessionId: string; count: number; delaySec?
         if (cancelledWhileFiring.has(sched.sessionId) || isBackgroundGenerationCancelled(sched.sessionId)) {
             console.log(`[FollowUp] Cancelled during API call, discarding result for session=${sched.sessionId}`);
             cancelledWhileFiring.delete(sched.sessionId);
+            diagnosticOutcome = "cancelled";
             return;
         }
 
-        const { hasVisible, newCount, stateValues } = await saveBackgroundCompletionRounds(rounds, session.id, sched.count, count, latestMessages);
+        const { hasVisible, newCount, stateValues } = await saveBackgroundCompletionRounds(rounds, session.id, sched.count, count, latestMessages, { trace });
+        diagnosticOutcome = hasVisible ? "complete" : "no_output";
         console.log(`[FollowUp] Result: hasVisible=${hasVisible}, newCount=${newCount}`);
 
         // 本地已完成这一轮，撤销服务端对应的兜底预约（只撤本轮的精确键，
@@ -517,14 +529,21 @@ async function fireFollowUp(sched: { sessionId: string; count: number; delaySec?
         window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: session.id } }));
 
     } catch (error: any) {
-        console.error(`[FollowUp] Error:`, error);
-        pushChatMessage({
-            sessionId: sched.sessionId,
-            role: "system",
-            content: `⚠️ 追发失败: ${error?.message || String(error)}`,
-        });
+        if (cancelledWhileFiring.has(sched.sessionId) || isBackgroundGenerationCancelled(sched.sessionId)) {
+            diagnosticOutcome = "cancelled";
+        } else {
+            diagnosticOutcome = "failed";
+            console.error(`[FollowUp] Error:`, error);
+            const errorMessage = pushChatMessage({
+                sessionId: sched.sessionId,
+                role: "system",
+                content: `⚠️ 追发失败: ${error?.message || String(error)}`,
+            });
+            trace?.linkFailure(errorMessage.id);
+        }
         window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: sched.sessionId } }));
     } finally {
+        trace?.finish(diagnosticOutcome);
         backgroundGeneratingSessions.delete(sched.sessionId);
         cancelledBackgroundSessions.delete(sched.sessionId);
         firingSet.delete(sched.sessionId);
@@ -567,12 +586,14 @@ function pollIdleReconnect(now: number) {
         if (isWithinPushQuietHours(now)) continue; // 安静时段本地也不打扰，出时段后自然触发
 
         console.log(`[IdleReconnect] Firing for session=${rule.sessionId}, idle=${Math.round((now - lastUserAt) / 60000)}min`);
-        void fireIdleReconnect(rule, lastUserAt);
+        void fireIdleReconnect(rule, lastUserAt, lastUser.id);
     }
 }
 
-async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number) {
+async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number, anchorMessageId: string) {
     idleReconnectFiringSet.add(rule.id);
+    let trace: ChatDiagnosticTrace | undefined;
+    let diagnosticOutcome: "complete" | "no_output" | "failed" | "cancelled" = "failed";
     try {
         const session = loadChatSessions().find(s => s.id === rule.sessionId);
         if (!session || session.isGroup || session.contactId !== rule.characterId) return;
@@ -582,6 +603,10 @@ async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number) {
 
         const latestMessages = loadChatMessages(session.id);
         const elapsedMinutes = Math.max(1, Math.round((Date.now() - lastUserAt) / 60000));
+        trace = startLocalProactiveDiagnostic(session.id, anchorMessageId, {
+            kind: "idle_wake", characterId: session.contactId,
+            silenceSeconds: Number.isFinite(lastUserAt) ? Math.max(0, Math.round((Date.now() - lastUserAt) / 1000)) : undefined,
+        });
 
         backgroundGeneratingSessions.add(session.id);
         window.dispatchEvent(new CustomEvent("followup-started", { detail: { sessionId: session.id } }));
@@ -592,10 +617,12 @@ async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number) {
             {
                 appTags: ["chat", "text", "idle_wake"],
                 timedWakeElapsedMinutes: elapsedMinutes,
+                trace,
             },
         );
 
         if (isBackgroundGenerationCancelled(session.id)) {
+            diagnosticOutcome = "cancelled";
             const intervalMs = Math.max(1, rule.intervalMinutes) * 60_000;
             const suppressed = suppressIdleReconnectUntil(rule.id, Date.now() + intervalMs);
             if (suppressed) void armIdleReconnectBailout(suppressed);
@@ -609,7 +636,9 @@ async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number) {
             0,
             undefined,
             latestMessages,
+            { trace },
         );
+        diagnosticOutcome = hasVisible ? "complete" : "no_output";
         markIdleReconnectFired(rule.id, Date.now());
         if (hasVisible) scheduleFollowUp(session.id, 0, stateValues);
         window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: session.id } }));
@@ -618,9 +647,11 @@ async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number) {
         const refreshed = loadIdleReconnectRules().find(item => item.id === rule.id);
         if (refreshed) void armIdleReconnectBailout(refreshed);
     } catch (error: unknown) {
+        diagnosticOutcome = isBackgroundGenerationCancelled(rule.sessionId) ? "cancelled" : "failed";
         console.error("[IdleReconnect] Error:", error);
         window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: rule.sessionId } }));
     } finally {
+        trace?.finish(diagnosticOutcome);
         backgroundGeneratingSessions.delete(rule.sessionId);
         cancelledBackgroundSessions.delete(rule.sessionId);
         idleReconnectFiringSet.delete(rule.id);
@@ -887,6 +918,7 @@ export async function parseAndSaveResponse(
         createdAt?: string;
         rawResponseText?: string;
         reasoningText?: string;
+        trace?: ChatDiagnosticTrace;
         /** 这轮回复实际触发过的快捷动作标记：按 insertAt 在原始位置落一对
          *  tool_call（标记原文，组装器原样进上下文、气泡隐藏）+ tool_notice
          *  （可见灰条），与小手机内直接调用快捷动作的显示一致 */
@@ -896,6 +928,11 @@ export async function parseAndSaveResponse(
     const responseBatchId = options?.responseBatchId || createResponseBatchId();
     const rawResponseText = options?.rawResponseText ?? rawText;
     const reasoningText = options?.reasoningText;
+    const saveMessage: typeof pushChatMessage = draft => {
+        const saved = pushChatMessage(draft);
+        options?.trace?.linkOutput(saved.id);
+        return saved;
+    };
     void contextMessages;
     const sessions = loadChatSessions();
     const sess = sessions.find(s => s.id === sessionId);
@@ -963,7 +1000,7 @@ export async function parseAndSaveResponse(
     // Save call trigger as system message (persists even when user is not in chat room)
     if (triggerCall) {
         const callLabel = triggerCall === "voice" ? "语音通话" : "视频通话";
-        pushChatMessage({
+        saveMessage({
             sessionId,
             role: "system",
             content: `[我发起了${callLabel}]`,
@@ -975,7 +1012,7 @@ export async function parseAndSaveResponse(
 
     if (filteredParts.length === 0) {
         if (statusPanel || innerMonologue || reasoningText) {
-            pushChatMessage({
+            saveMessage({
                 sessionId,
                 role: "assistant",
                 content: "",
@@ -993,7 +1030,7 @@ export async function parseAndSaveResponse(
         }
         if (shortcutMarker) {
             const baseMs = options?.createdAt ? Date.parse(options.createdAt) : NaN;
-            pushChatMessage({
+            saveMessage({
                 sessionId,
                 role: "assistant",
                 content: shortcutMarker.text,
@@ -1003,7 +1040,7 @@ export async function parseAndSaveResponse(
                 senderCharacterId: options?.senderCharacterId,
                 senderName: options?.senderName,
             });
-            pushChatMessage({
+            saveMessage({
                 sessionId,
                 role: "system",
                 content: `发出快捷动作「${shortcutMarker.name}」`,
@@ -1035,7 +1072,7 @@ export async function parseAndSaveResponse(
     };
     const saveShortcutMarkerPair = () => {
         if (!shortcutMarker) return;
-        savedMessages.push(pushChatMessage({
+        savedMessages.push(saveMessage({
             sessionId,
             role: "assistant",
             content: shortcutMarker.text,
@@ -1045,7 +1082,7 @@ export async function parseAndSaveResponse(
             senderCharacterId: options?.senderCharacterId,
             senderName: options?.senderName,
         }));
-        savedMessages.push(pushChatMessage({
+        savedMessages.push(saveMessage({
             sessionId,
             role: "system",
             content: `发出快捷动作「${shortcutMarker.name}」`,
@@ -1057,7 +1094,7 @@ export async function parseAndSaveResponse(
         if (i === markerPartIdx) saveShortcutMarkerPair();
         const generatedPart = buildGeneratedFollowUpImageMessage(filteredParts[i]);
         const createdAt = nextCreatedAt();
-        const saved = pushChatMessage({
+        const saved = saveMessage({
             sessionId,
             role: "assistant",
             content: generatedPart.content,
@@ -1079,7 +1116,7 @@ export async function parseAndSaveResponse(
         });
         if (isPendingChatGeneratedImageMessage(saved)) {
             imageReplacementTasks.push(
-                generateAndApplyChatGeneratedImage(saved, sess?.contactId)
+                generateAndApplyChatGeneratedImage(saved, sess?.contactId, { roundId: options?.trace?.id })
                     .catch(error => {
                         console.warn("[FollowUp] Image generation failed:", error);
                         return null;

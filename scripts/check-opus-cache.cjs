@@ -47,15 +47,18 @@ async function test(){
  for(const e of entries.slice(0,3))assert.ok(Math.abs(e.estimate-e.cost)<1e-9);
  console.log('PASS Opus modes, merged prefix, fallback isolation, tools, billing, SSE and interruption');
 }
-test().catch(e=>{console.error(e);process.exitCode=1});
 const changed=online.map((m,i)=>i?m:{...m,content:"modified"});
 assert.match(run(changed).opusStatus,/插件/);
 assert.throws(()=>run([...online,{role:"assistant",content:"prefill"}]),/预填/);
 const missing=run(online.map(({opusEnd,...m})=>m));
 assert.equal(typeof missing.body.messages[0].content,'string');
 assert.equal(run(toLlmRequestMessages(offline)).body.messages[0].content[0].text,'test-a\n\ntest-b');
-const {recordOpus,clearOpusLedger}=require('../lib/cache-diagnostics.ts');
-recordOpus({id:'test',round:'missing',status:'固定前缀 1h',time:0},'complete',{prompt_tokens:500});
-assert.equal(getOpusLedger()[0].entries[0].estimate,undefined);
-assert.equal(getOpusLedger()[0].total,undefined);
-clearOpusLedger();
+const {recordOpus,clearOpusLedger,startOpusCapture}=require('../lib/cache-diagnostics.ts');
+test().then(()=>{
+    const incomplete={id:'test',round:'missing',status:'固定前缀 1h',time:0};
+    startOpusCapture(incomplete);
+    recordOpus(incomplete,'complete',{prompt_tokens:500});
+    assert.equal(getOpusLedger()[0].entries[0].estimate,undefined);
+    assert.equal(getOpusLedger()[0].total,undefined);
+    clearOpusLedger();
+}).catch(e=>{console.error(e);process.exitCode=1});

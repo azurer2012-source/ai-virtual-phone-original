@@ -4,6 +4,8 @@
 // Prompts are assembled through the shared assemblePromptPayload() pipeline,
 // ensuring full character settings, world books, long-term memory, and user persona.
 
+import { saveMomentPostTask, type MomentPostTask } from "./chat-diagnostic-trace";
+import { ChatEngineError } from "./chat-reply-error";
 import { loadCharacters } from "./character-storage";
 import { loadChatContacts } from "./chat-storage";
 import type { Character } from "./character-types";
@@ -137,7 +139,7 @@ async function processImmediatePostQueue() {
         const id = immediatePostQueue.shift()!;
         isGenerating = true;
         try {
-            await triggerAIPost(id);
+            await triggerAIPost(id, "immediate");
         } catch (err) {
             console.error("[Moments] Immediate post error:", err);
         } finally {
@@ -285,7 +287,11 @@ async function resolveAssemblerInput(
 
 // ── AI Post Generation ──
 
-async function triggerAIPost(characterId: string): Promise<void> {
+async function triggerAIPost(characterId: string, trigger: MomentPostTask["trigger"] = "scheduled"): Promise<void> {
+    const task: MomentPostTask = {
+        id: globalThis.crypto?.randomUUID?.() ?? Date.now() + "-" + Math.random(),
+        at: Date.now(), characterId, trigger, state: "preparation_failed",
+    };
     isGenerating = true;
     // Always update schedule first to prevent retry storms on failure
     updateScheduleAfterPost(characterId);
@@ -309,6 +315,7 @@ async function triggerAIPost(characterId: string): Promise<void> {
             _debugMeta: { marker: "moments_trigger" },
         });
 
+        task.state = "request_failed";
         const responseText = await callLLM(
             apiConfig,
             preset,
@@ -317,7 +324,10 @@ async function triggerAIPost(characterId: string): Promise<void> {
             input.regexes,
             input.appTags,
             input.userIdentity?.name,
+            task,
         );
+        if (responseText === null) return;
+        task.state = "invalid";
         if (!responseText) return;
 
         // Extract cross-engine actions before moments-specific parsing
@@ -331,12 +341,14 @@ async function triggerAIPost(characterId: string): Promise<void> {
         if (!parsed) return;
 
         // 内容去重：生图前先判重，命中直接丢弃（防止同一内容经多路径重复入库）
+        task.state = "storage_failed";
         if (findRecentDuplicateMomentPost({
             authorType: "character",
             authorId: characterId,
             content: parsed.content,
             photoDescription: parsed.photoDescription,
         })) {
+            task.state = "duplicate";
             console.warn(`[Moments] SKIP duplicate AI post from ${character.name}`);
             return;
         }
@@ -355,10 +367,14 @@ async function triggerAIPost(characterId: string): Promise<void> {
             visibility,
         });
         if (!post) {
+            task.state = "duplicate";
             console.warn(`[Moments] SKIP duplicate AI post from ${character.name}`);
             return;
         }
 
+        task.state = "published";
+        task.postId = post.id;
+        task.photo = !!parsed.photoDescription;
         if (parsed.photoDescription) {
             attachMomentPhotoInBackground(post.id, parsed.photoDescription, characterId, parsed.photoUseReferenceImage === true);
         }
@@ -374,6 +390,7 @@ async function triggerAIPost(characterId: string): Promise<void> {
 
     } finally {
         isGenerating = false;
+        saveMomentPostTask(task);
     }
 }
 
@@ -432,6 +449,7 @@ async function callLLM(
     regexes?: RegexConfig[],
     appTags?: string[],
     userName?: string,
+    momentTask?: MomentPostTask,
 ): Promise<string | null> {
     try {
         return await sendLLMRequest(
@@ -440,9 +458,12 @@ async function callLLM(
             messages,
             regexes ?? [],
             { characterName, userName },
-            { appId: "moments", appTags },
+            { appId: "moments", appTags, momentTask },
         );
     } catch (err) {
+        if (momentTask && err instanceof ChatEngineError && typeof err.details?.httpStatus === "number") {
+            momentTask.http = err.details.httpStatus;
+        }
         console.warn(`[Moments] LLM call failed for ${characterName}:`, err);
         return null;
     }
@@ -1192,16 +1213,16 @@ export function attachMomentPhotoInBackground(
         try {
             await runMomentPhoto(post, description, useReferenceImage, false, signal);
         } catch (error) {
-            if (!signal?.aborted) dispatchMomentPhotoGenerationFailed(error instanceof Error ? error.message : "配图未完成");
+            if (!signal?.aborted) dispatchMomentPhotoGenerationFailed(postId, error instanceof Error ? error.message : "配图未完成");
         }
     })();
 }
 
 export const MOMENT_PHOTO_GENERATION_FAILED_EVENT = "moment-photo-generation-failed";
 
-function dispatchMomentPhotoGenerationFailed(message: string): void {
+function dispatchMomentPhotoGenerationFailed(postId: string, message: string): void {
     if (typeof window === "undefined") return;
-    window.dispatchEvent(new CustomEvent(MOMENT_PHOTO_GENERATION_FAILED_EVENT, { detail: { message } }));
+    window.dispatchEvent(new CustomEvent(MOMENT_PHOTO_GENERATION_FAILED_EVENT, { detail: { postId, message } }));
 }
 
 function getUserName(characterId?: string): string {

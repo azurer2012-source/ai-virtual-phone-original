@@ -7,6 +7,7 @@ import { kvGet, kvSet, kvRemove, registerKvMigration } from "./kv-db";
 
 export type DebugInfo = {
     id: string;
+    diagnosticRequestId?: string;
     characterName?: string;
     model?: string;
     messages: { role: string; content: string; marker?: string }[];
@@ -56,8 +57,8 @@ function _loadLogs(key: string): DebugInfo[] {
         return Array.isArray(parsed) ? parsed as DebugInfo[] : [];
     } catch { return []; }
 }
-function _saveLogs(key: string, logs: DebugInfo[]): void {
-    try { kvSet(key, JSON.stringify(logs)); } catch { /* 日志失败不影响主流程 */ }
+function _saveLogs(key: string, logs: DebugInfo[]): boolean {
+    try { kvSet(key, JSON.stringify(logs)); return true; } catch { return false; }
 }
 
 function truncateForLog(text: string, limit: number): string {
@@ -134,7 +135,7 @@ export function getQaApiLogs(): DebugInfo[] { return _loadLogs(QA_LOGS_KEY); }
 export function clearQaApiLogs(): void { try { kvRemove(QA_LOGS_KEY); } catch { } }
 
 /** 追加一条调用日志（id/timestamp 自动生成、超限文本截断），超出数量/体积上限时裁掉最旧的记录。 */
-export function pushApiLog(entry: Omit<DebugInfo, "id" | "timestamp">): void {
+export function pushApiLog(entry: Omit<DebugInfo, "id" | "timestamp">): boolean {
     // 工坊（QA 助手）的调用单独归档，不进聊天页的底层调用日志。
     // 分流只认显式 channel 字段：角色名恰好叫「工坊」的聊天不会被误扔进工坊记录。
     const isQa = entry.channel === "qa";
@@ -148,6 +149,6 @@ export function pushApiLog(entry: Omit<DebugInfo, "id" | "timestamp">): void {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             timestamp: new Date().toISOString(),
         });
-        _saveLogs(key, trimLogsForStorage(logs, maxCount, maxSerializedChars));
-    } catch { /* 日志写入失败不影响主流程 */ }
+        return _saveLogs(key, trimLogsForStorage(logs, maxCount, maxSerializedChars));
+    } catch { return false; }
 }

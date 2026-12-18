@@ -20,10 +20,11 @@ export function saveProactivePolicy(kind: ProactiveKind, policy: ProactivePolicy
 
 // Both foreground and scheduled push snapshots resolve their model here.
 // No API keys or full configuration copies are persisted in these preferences.
-export function proactiveApi(base: ApiConfig | undefined, configs: ApiConfig[], tags?: string[]) {
+export function proactiveApi(base: ApiConfig | undefined, configs: ApiConfig[], tags?: string[], onMode?: (mode: ProactivePolicy["mode"]) => void) {
     const kind = tags?.includes("idle_wake") ? "idle_wake" : tags?.includes("followup") ? "followup" : undefined;
     if (!kind) return base;
     const policy = loadProactivePolicy(kind);
+    onMode?.(policy.mode);
     if (policy.mode === "inherit") return base;
     const selected = policy.mode === "independent" ? configs.find(c => c.id === policy.apiId) : base;
     if (!selected) return undefined;

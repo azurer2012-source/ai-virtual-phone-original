@@ -39,14 +39,17 @@ type ActiveMomentComposer = {
 
 type MomentsFeedProps = {
     onCloseApp: () => void;
+    diagnosticPostId?: string;
+    onDiagnosticPostHandled?: () => void;
+    onOpenPhotoDiagnostics?: (postId: string) => void;
 };
 
-export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
+export function MomentsFeed({ onCloseApp, diagnosticPostId, onDiagnosticPostHandled, onOpenPhotoDiagnostics }: MomentsFeedProps) {
     const [posts, setPosts] = useState<MomentPost[]>([]);
     const [showCompose, setShowCompose] = useState(false);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     // 后台生图失败：弹一次弹窗提示，关掉即消失（同时多条失败只提示第一条）
-    const [photoFailureNotice, setPhotoFailureNotice] = useState<string | null>(null);
+    const [photoFailureNotice, setPhotoFailureNotice] = useState<{ message: string; postId?: string } | null>(null);
     const [coverUrl, setCoverUrl] = useState<string | null>(null);
     const coverInputRef = useRef<HTMLInputElement>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -190,6 +193,25 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
     const visiblePosts = posts.slice(0, visiblePostCount);
     const hasMorePosts = visiblePostCount < posts.length;
 
+    useLayoutEffect(() => {
+        if (!diagnosticPostId) return;
+        const index = posts.findIndex(post => post.id === diagnosticPostId);
+        if (index < 0) return;
+        if (index >= visiblePostCount) {
+            setVisiblePostCount(index + 1);
+            return;
+        }
+        const el = getScrollElement();
+        const target = Array.from(el?.querySelectorAll<HTMLElement>("[data-moment-post-id]") ?? [])
+            .find(node => node.dataset.momentPostId === diagnosticPostId);
+        if (!el || !target) return;
+        stopLoadMoreAnchorTracking();
+        loadMoreAnchorRef.current = null;
+        el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top - 8;
+        target.animate([{ backgroundColor: "rgba(255,200,80,.35)" }, { backgroundColor: "transparent" }], { duration: 1600 });
+        onDiagnosticPostHandled?.();
+    }, [diagnosticPostId, getScrollElement, onDiagnosticPostHandled, posts, stopLoadMoreAnchorTracking, visiblePostCount]);
+
     const handleLoadMorePosts = useCallback(() => {
         if (!hasMorePosts) return;
         stopLoadMoreAnchorTracking();
@@ -294,8 +316,8 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
         window.addEventListener("moments-updated", handler);
 
         const photoFailureHandler = (event: Event) => {
-            const reason = (event as CustomEvent<{ message?: string }>).detail?.message;
-            setPhotoFailureNotice(prev => prev ?? (reason || "生图配置未启用或生成失败"));
+            const detail = (event as CustomEvent<{ message?: string; postId?: string }>).detail;
+            setPhotoFailureNotice(prev => prev ?? { postId: detail?.postId, message: detail?.message || "生图配置未启用或生成失败" });
         };
         window.addEventListener(MOMENT_PHOTO_GENERATION_FAILED_EVENT, photoFailureHandler);
 
@@ -375,8 +397,12 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
         <>
         {photoFailureNotice && (
             <GeneratedImageErrorDialog
-                message={photoFailureNotice}
+                message={photoFailureNotice.message}
                 onClose={() => setPhotoFailureNotice(null)}
+                onOpenDiagnostics={photoFailureNotice.postId && onOpenPhotoDiagnostics ? () => {
+                    setPhotoFailureNotice(null);
+                    if (photoFailureNotice.postId) onOpenPhotoDiagnostics(photoFailureNotice.postId);
+                } : undefined}
             />
         )}
         <PageShell
@@ -552,6 +578,7 @@ export function MomentsFeed({ onCloseApp }: MomentsFeedProps) {
                             post={post}
                             onUpdate={refreshPosts}
                             onRequestDelete={setConfirmDeleteId}
+                            onOpenPhotoDiagnostics={onOpenPhotoDiagnostics}
                             onOpenCommentComposer={openCommentComposer}
                             onOpenReplyComposer={openReplyComposer}
                         />

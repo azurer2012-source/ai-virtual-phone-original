@@ -1,0 +1,485 @@
+// Run with Node and a local Chromium executable. All API responses are synthetic.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { spawn } = require("node:child_process");
+const { Script } = require("node:vm");
+const ts = require(process.env.FLOAT_TYPESCRIPT_PATH || "typescript");
+
+const chrome = process.argv[2];
+assert(chrome, "Pass the path to a local Chromium executable");
+const root = path.resolve(__dirname, "..");
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "float-diagnostics-test-"));
+const page = path.join(scratch, "index.html");
+const modules = {};
+for (const name of ["chat-diagnostic-trace", "diagnostic-issues", "diagnostic-round-buffer", "cache-diagnostics", "cache-diagnostic-export", "debug-store", "llm-http", "image-diagnostics", "chat-reply-error", "proactive-diagnostics", "memory-service", "memory-diagnostics", "memory-injector"]) {
+    modules["./" + name] = ts.transpileModule(fs.readFileSync(path.join(root, "lib", name + ".ts"), "utf8"), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+}
+const harness = `
+const sources = ${JSON.stringify(modules).replaceAll("</script", "<\\/script")};
+const loaded = { "./history-window": { observeWrite() {} } };
+function require(name) {
+    if (!loaded[name]) {
+        const exports = {};
+        new Function("exports", "require", sources[name])(exports, require);
+        loaded[name] = exports;
+    }
+    return loaded[name];
+}
+const check = (condition, message) => { if (!condition) throw new Error(message); };
+const finish = message => { document.body.textContent = message; };
+window.onerror = message => finish("FAIL " + message);
+(async () => {
+    const { startChatDiagnostic, loadChatDiagnostics, diagnosticsForMessage, onlineInputs, rememberToolResultStep,
+        isUnreadProactiveFailure, markProactiveFailuresSeen } = require("./chat-diagnostic-trace");
+    const { isToolAnomaly } = require("./chat-diagnostic-trace");
+    const queued = {kind:"tool", result:"failed", ob:{state:"queued"}, mcpErrors:[401]};
+    check(!isToolAnomaly(queued) && !isToolAnomaly({...queued,result:"queued"}), "queued write duplicated a background anomaly");
+    for (const toolKind of ["rest","mcp","custom_app","composite"]) {
+        check(isToolAnomaly({kind:"tool", toolKind, result:"failed"}), "missing ordinary tool failure");
+    }
+    const { startImageDiagnostic, loadImageDiagnostics } = require("./image-diagnostics");
+    const { startOutboxProactiveDiagnostic } = require("./proactive-diagnostics");
+    if (sessionStorage.getItem("check-after-reload")) {
+        const retryTasks = await require("./chat-diagnostic-trace").loadObRetryTasks();
+        check(retryTasks.length===1 && retryTasks[0].state==="complete" && retryTasks[0].source.stepId==="ob-step",
+            "OB retry lost its final result or source across refresh");
+        const rows = await loadChatDiagnostics("chat-a");
+        check(diagnosticsForMessage(rows, "online", "input-b").length === 2, "refresh lost round links");
+        check(rows.find(row => row.id === "round-a").steps[1].artifactIds[0] === "artifact-a", "refresh lost specific tool link");
+        const images = await loadImageDiagnostics({kind:"chat", sessionId:"chat-a", objectId:"reply-a"});
+        check(images.length === 2 && images[0].retryOf === images[1].id && images[0].roundId === "round-a", "refresh lost image retry chain");
+        const proactive = (await loadChatDiagnostics("proactive-chat"));
+        const local = diagnosticsForMessage(proactive,"online","local-output")[0];
+        const cloud = diagnosticsForMessage(proactive,"online","cloud-output")[0];
+        check(local?.proactive.kind === "followup" && local.proactive.delivery === "local" && local.proactive.apiMode === "off", "refresh lost local proactive metadata");
+        check(cloud?.id === "outbox:out_fixture" && cloud.proactive.kind === "idle_wake" && cloud.steps.length === 0, "cloud record fabricated request or lost provenance");
+        check(diagnosticsForMessage(proactive,"online","cloud-extra")[0]?.id === cloud.id, "outbox replay lost output linkage");
+        const failed = diagnosticsForMessage(proactive,"online","failure-notice")[0];
+        check(failed?.outcome === "failed" && failed.outputIds.length === 0, "failure notice lost reverse lookup or appeared as an output");
+        check(failed?.proactiveFailureSeen === true && !isUnreadProactiveFailure(failed), "read mark lost after refresh");
+        check(proactive.filter(isUnreadProactiveFailure).length === 1, "viewing an older failure hid a new one");
+        check(!(JSON.stringify(images).includes("sentinel-")), "image storage retained private content");
+        return finish("PASS");
+    }
+    await new Promise((resolve, reject) => {
+        const v1 = indexedDB.open("float-chat-diagnostics-v1", 1);
+        v1.onupgradeneeded = () => {
+            const store = v1.result.createObjectStore("rounds", {keyPath:"id"});
+            store.createIndex("session","sessionId");
+            store.createIndex("at","at");
+            store.put({id:"existing-round",sessionId:"legacy",mode:"online",at:Date.now(),outcome:"complete",
+                inputIds:["legacy-message"],outputIds:[],retries:[],steps:[]});
+        };
+        v1.onerror = () => reject(v1.error);
+        v1.onsuccess = () => {v1.result.close();resolve();};
+    });
+    check((await loadChatDiagnostics("legacy"))[0]?.id === "existing-round", "database upgrade lost phase-one data");
+    const { fetchLlmPayload, diagnosticRequestId } = require("./llm-http");
+    const { setCacheDiagnostics, getCacheDiagnostics, getOpusLedger, captureCacheRequest, describeCacheComparison,
+        selectCacheComparison, clearCacheDiagnostics, clearOpusLedger, finishCacheRequest, startOpusCapture, recordOpus } = require("./cache-diagnostics");
+    const { exportPrefixDiagnostics, exportOpusDiagnostics } = require("./cache-diagnostic-export");
+    const { getSentRequest, setDebugPromptSnapshot } = require("./debug-store");
+    const { ChatEngineError, formatOfflineReplyFailure } = require("./chat-reply-error");
+    check(formatOfflineReplyFailure(new ChatEngineError("sentinel-secret", {httpStatus:429})).includes("请求过于频繁（HTTP 429）"), "missing rate limit status");
+    check(formatOfflineReplyFailure(new ChatEngineError("sentinel-secret", {httpStatus:403})).includes("请求被拒（HTTP 403）"), "missing refusal status");
+    check(formatOfflineReplyFailure(new ChatEngineError("sentinel-secret", {httpStatus:503}), true).startsWith("线下重试失败 · 服务暂不可用（HTTP 503）"), "missing service failure status");
+    check(formatOfflineReplyFailure(new ChatEngineError("sentinel-secret", {timedOut:true})).includes("等待回复超时"), "missing timeout");
+    check(!formatOfflineReplyFailure(new Error("sentinel-secret HTTP 429")).includes("429"), "inferred status from private error text");
+    const previousTime = Date.now;
+    const time = Date.now();
+    Date.now = () => time;
+    const inputs = onlineInputs([{id:"old", role:"user"}, {id:"reply", role:"assistant"},
+        {id:"input-a", role:"user"}, {id:"input-b", role:"user"}]);
+    check(inputs.join(",") === "input-a,input-b", "wrong input boundary");
+    const a = startChatDiagnostic("round-a", "chat-a", "online", inputs);
+    const b = startChatDiagnostic("round-b", "chat-b", "online", ["input-b"]);
+    const payload = {
+        url:"https://example.invalid/synthetic", headers:{Authorization:"sentinel-key"},
+        body:{model:"synthetic", messages:[{role:"user",content:"sentinel-private-text"}]},
+        messagesForLog:[], opusRound:"billing-round", opusStatus:"AB 1h",
+    };
+    const originalBody = JSON.stringify(payload.body);
+    const nativeFetch = window.fetch;
+    const network = [];
+    const fileMode = location.protocol === "file:";
+    window.fetch = async (url, init) => {
+        if (url !== payload.url) throw new Error("unexpected synthetic URL");
+        check(init.body === originalBody && init.headers.Authorization === "sentinel-key", "request mutated");
+        network.push(init);
+        if (init.signal?.aborted) throw new DOMException("cancelled", "AbortError");
+        if (network.length > 1) throw new TypeError("synthetic offline");
+        return new Response(JSON.stringify({ id:"provider-generation", usage:{
+            prompt_tokens:12, completion_tokens:4, prompt_tokens_details:{cached_tokens:8,cache_write_tokens:0}, cost:0.001
+        }}), {headers:{"content-type":"application/json"}});
+    };
+    check(fileMode, "unexpected test origin");
+    setCacheDiagnostics(true);
+    setDebugPromptSnapshot({id:"assembled-a",origin:"request",messages:payload.messagesForLog});
+    const response = await fetchLlmPayload(payload, {trace:a,diagnosticSessionId:"chat-a",promptSnapshotId:"assembled-a"});
+    check((await response.json()).usage.prompt_tokens === 12, "response clone consumed original");
+    const requestId = diagnosticRequestId(response);
+    check(getSentRequest(requestId)?.body === originalBody && getSentRequest(requestId).messages === payload.messagesForLog, "exact request or prompt linkage lost");
+    const tool1 = a.startStep("tool");
+    tool1.identifyTool("internal", "发送文件");
+    const otherRequest = b.startStep("request");
+    const otherTool = b.startStep("tool");
+    const tool2 = a.startStep("tool");
+    tool2.identifyTool("mcp", "sentinel-private-tool-name");
+    otherTool.finish("complete");
+    b.returned(otherTool.id);
+    tool2.mcpError(401);
+    tool2.finish("failed");
+    tool1.finish("complete", {resultLength:32});
+    const toolResult = {data:"sentinel-tool-result"};
+    rememberToolResultStep(toolResult,tool1.id);
+    a.linkOutput("artifact-a",toolResult);
+    a.returned(tool1.id);
+    a.returned(tool2.id);
+    await fetchLlmPayload(payload, {trace:a,diagnosticSessionId:"chat-a"}).then(
+        () => { throw new Error("expected network failure"); }, () => {});
+    const controller = new AbortController();
+    controller.abort();
+    await fetchLlmPayload(payload, {trace:b,signal:controller.signal}).then(
+        () => { throw new Error("expected abort"); }, () => {});
+    check(!getSentRequest(requestId), "latest request detail reused another request's prompt");
+    a.linkOutput("reply-a");
+    a.finish("complete");
+    otherRequest.finish("complete");
+    b.linkOutput("reply-b");
+    b.finish("cancelled");
+    window.fetch = nativeFetch;
+    Date.now = previousTime;
+    let rows = await loadChatDiagnostics("chat-a");
+    for (let i = 0; i < 30 && rows[0]?.steps[0]?.usage?.cost === undefined; i++) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+        rows = await loadChatDiagnostics("chat-a");
+    }
+    const round = diagnosticsForMessage(rows, "online", "input-b")[0];
+    check(round && diagnosticsForMessage(rows, "online", "reply-a")[0].id === round.id, "bidirectional lookup failed");
+    check(round.outcome === "partial" && round.steps[3].result === "network_error", "failure outcome missing");
+    check(round.steps[3].consumes.join(",") === [tool1.id,tool2.id].join(","), "parallel tools attributed incorrectly");
+    check(round.steps[2].sourceId === requestId && round.steps[2].mcpErrors[0] === 401, "MCP failure misattributed");
+    check(round.steps[1].toolName === "发送文件" && round.steps[2].toolKind === "mcp" && !round.steps[2].toolName, "unsafe or missing tool labels");
+    check(round.steps[0].usage.cost === 0.001 && round.steps[0].usage.read === 8, "usage missing");
+    check(getCacheDiagnostics().snapshots[1].previousRequestId === requestId, "cache comparison missing stable ID");
+    check(getCacheDiagnostics().snapshots[1].source.kind === "tool_result", "cache request missed tool continuation");
+    captureCacheRequest(payload, "chat-a", "offline-cache-id", {mode:"offline",kind:"initial"});
+    const crossMode = getCacheDiagnostics().snapshots.find(item => item.id === "offline-cache-id");
+    check(!crossMode.previousRequestId, "default comparison crossed modes");
+    selectCacheComparison(crossMode.id, round.steps[3].id);
+    check(crossMode.previousSource.mode === "online" && describeCacheComparison(crossMode).includes("工具结果回传，跨聊天模式"), "cache comparison missed source and mode");
+    check(getOpusLedger().find(group=>group.diagnosticRoundId===a.id).entries.some(entry => entry.id === requestId), "ledger ID mismatch");
+    const other = (await loadChatDiagnostics("chat-b"))[0];
+    check(other.at === round.at && other.steps[2].result === "cancelled", "same-time session crossover");
+    check(other.steps[1].sourceId === otherRequest.id && other.steps[2].consumes[0] === otherTool.id, "second session tool chain crossed");
+    check(diagnosticsForMessage(rows, "online", "reply-b").length === 0, "other session leaked into message lookup");
+    const allRows = await loadChatDiagnostics();
+    check(allRows.some(row => row.sessionId === "chat-a" && row.outputIds.includes("reply-a")) &&
+        allRows.some(row => row.sessionId === "chat-b" && row.outputIds.includes("reply-b")), "global list lost session identity");
+    const {roundIssues,unresolvedImages}=require("./diagnostic-issues");
+    const success={id:"q",kind:"request",http:200,result:"complete"};
+    const incident={id:"m",kind:"tool",result:"complete",mcpErrors:[401]};
+    const trigger={id:"f",kind:"request",result:"http_error",http:429};
+    const issues=(steps,outcome="complete")=>roundIssues({steps,outcome,proactive:{kind:"followup"}});
+    check(issues([success,incident,success]).length===1 && issues([success,incident])[0]===incident,"successful sibling shown");
+    check(issues([trigger],"failed").length===1 && issues([trigger,{...trigger,id:"second"}]).length===2,"event identity");
+    check(issues([],"failed").length===1 && !issues([trigger],"cancelled").length,"round fallback");
+    for(const result of ["cancelled","skipped","pending","diagnostic_limit"])
+        check(!issues([{...success,result}],"partial").length,"nonfailure counted");
+    check(!issues([{...incident,ob:{state:"queued"}}]).length,"queued OB counted twice");
+    const original={kind:"moment",objectId:"p",attempt:1,id:"image-1",outcome:"failed"};
+    const child={...original,attempt:2,id:"image-2",retryOf:original.id};
+    const redraw={...original,attempt:4,id:"image-4"};
+    const restored={...child,attempt:3,id:"image-3",retryOf:child.id,outcome:"complete"};
+    check(unresolvedImages([original,child])[0]===child,"retry not grouped");
+    check(unresolvedImages([original,child,restored,redraw]).map(row=>row.id).join()===redraw.id,"redraw or recovered chain");
+    const imageTarget = {kind:"chat",sessionId:"chat-a",objectId:"reply-a"};
+    const image = startImageDiagnostic(imageTarget,false,"round-a");
+    image.trace("下载图片 URL",200);
+    image.trace("sentinel-private-image-url",200);
+    image.finish("failed");
+    const imageRetry = startImageDiagnostic(imageTarget,true);
+    imageRetry.trace("保存图片");
+    imageRetry.finish("complete");
+    const moment = startImageDiagnostic({kind:"moment",sessionId:"",objectId:"reply-a"},false);
+    moment.trace("站点服务端提交");
+    moment.finish("failed");
+    for (let i = 0; i < 30; i++) {
+        const imageRows = await loadImageDiagnostics(imageTarget);
+        if (imageRows.length === 2 && imageRows[0].outcome === "complete") break;
+        await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    check(!JSON.stringify([round,other]).includes("sentinel-"), "sensitive content persisted");
+    const retry = startChatDiagnostic("round-retry", "chat-a", "online", [], "reply-a");
+    retry.finish("failed");
+    for (let i = 0; i < 30; i++) {
+        rows = await loadChatDiagnostics("chat-a");
+        if (rows.some(row => row.retries.includes("round-a"))) break;
+        await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    check(diagnosticsForMessage(rows, "online", "input-b").length === 2, "retry lost original inputs");
+    const local = startChatDiagnostic("local-proactive","proactive-chat","online",["anchor-a"],undefined,{
+        proactive:{kind:"followup",delivery:"local",followUpNumber:1,silenceSeconds:360},
+    });
+    local.setProactiveApiMode("off");
+    local.linkOutput("local-output");
+    local.finish("complete");
+    const cloud = await startOutboxProactiveDiagnostic({id:"out_fixture",triggerKey:"idle:rule:0+"},"proactive-chat","anchor-b");
+    cloud.linkOutput("cloud-output");
+    cloud.finish("complete");
+    const resumed = await startOutboxProactiveDiagnostic({id:"out_fixture",triggerKey:"idle:rule:0+"},"proactive-chat");
+    resumed.linkOutput("cloud-extra");
+    resumed.finish("complete");
+    check(await startOutboxProactiveDiagnostic({id:"out_other",triggerKey:"timedwake:different-kind"},"proactive-chat") === undefined, "unrelated outbox trigger was misclassified");
+    const proactiveRows = await loadChatDiagnostics("proactive-chat");
+    check(proactiveRows.length === 2 && proactiveRows.find(row => row.id === "outbox:out_fixture")?.outputIds.length === 2, "repeated outbox merge duplicated record or dropped messages");
+    const failed = startChatDiagnostic("failed-proactive","proactive-chat","online",["anchor-a"],undefined,{
+        proactive:{kind:"followup",delivery:"local"},
+    });
+    failed.linkFailure("failure-notice");
+    failed.finish("failed");
+    check(diagnosticsForMessage(await loadChatDiagnostics("proactive-chat"),"online","failure-notice")[0]?.id === failed.id, "missing failure notice link");
+    const beforeRead = await loadChatDiagnostics("proactive-chat");
+    check(beforeRead.filter(isUnreadProactiveFailure).map(row => row.id).join() === failed.id, "unread flag includes a non-failure");
+    await markProactiveFailuresSeen([failed.id, local.id]);
+    failed.linkFailure("second-failure-notice");
+    const newFailure = startChatDiagnostic("new-proactive-failure","proactive-chat","online",[],undefined,{
+        proactive:{kind:"idle_wake",delivery:"local"},
+    });
+    newFailure.finish("failed");
+    const afterRead = await loadChatDiagnostics("proactive-chat");
+    check(afterRead.find(row=>row.id===failed.id)?.proactiveFailureSeen === true, "late trace write lost read mark");
+    check(afterRead.filter(isUnreadProactiveFailure).map(row=>row.id).join() === newFailure.id, "new failure did not notify after reading");
+
+    clearCacheDiagnostics();
+    clearOpusLedger();
+    const { memorySelection, memoryCapture, getMemoryExcerpts, excerpt } = require("./memory-diagnostics");
+    const entries = [
+        { content:"sentinel-long", embedding:[1], createdAt:"2026-02-01" },
+        { content:"b", embedding:[0.7], createdAt:"2026-01-01", metadata:{active:true} },
+        { content:"c", createdAt:"2026-03-01" },
+    ];
+    let calls = 0;
+    loaded["./memory-storage"] = { loadMemoryEntriesByType: async id => {
+        if (id === "broken") throw Error("fixture");
+        return id === "empty" ? [] : entries;
+    }};
+    loaded["./token-counter"] = { estimateTokens: text => text.length };
+    loaded["./settings-storage"] = { resolveAuxiliaryApiConfig: () => ({}) };
+    loaded["./memory-embedding"] = {
+        resolveEmbeddingModel: () => "fixture",
+        generateEmbedding: async text => {
+            calls++;
+            if (text === "throw") throw Error("fixture");
+            return text === "missing" ? null : [1];
+        },
+        cosineSimilarity: (_, vector) => vector[0],
+    };
+    const { retrieveMemoriesForPrompt: recall, retrieveCoreMemoriesForPrompt: recallCore } = require("./memory-service");
+    const config = { longTermTokenBudget:100, coreMemoryTokenBudget:5, vectorRecallEnabled:true };
+    const all = memorySelection(100);
+    const selected = await recall("A","query",config,all);
+    all.excerpts = selected.map(excerpt);
+    check(all.method==="all" && all.selected===3 && calls===0,"all-fit recall used vectors");
+    const core = memorySelection(5);
+    const chosen = await recallCore("A",config,core);
+    check(chosen[0]===entries[1] && core.selected===1 && core.used===5, "independent core priority or budget");
+    config.longTermTokenBudget=5;
+    const ranked = memorySelection(5);
+    await recall("B","query",config,ranked);
+    check(ranked.method==="vector" && ranked.candidates===2 && ranked.selected===0 &&
+        ranked.scores.join()==="1,0.7" && calls===1, "budget stop skipped the oversized first item");
+    for (const [id,query,expected] of [["A","missing","no_query"],["A","throw","selection_error"],
+        ["broken","query","read_error"],["empty","query","empty"],["A","","no_context"]]) {
+        const report=memorySelection(5);
+        await recall(id,query,config,report).catch(()=>null);
+        check((report.fallback || report.method)===expected,"wrong memory reason "+expected);
+    }
+    entries.forEach(item=>delete item.embedding);
+    const newest=memorySelection(5);
+    check((await recall("B","query",config,newest))[0]===entries[2] && newest.fallback==="no_vectors","time fallback");
+    const block="<memoryLongTerm>"+require("./memory-injector").formatLongTermMemories(selected)+"</memoryLongTerm>";
+    all.blocks.add(block);
+    all.blocks.add(block);
+    const online=startChatDiagnostic("memory-online","A","online",[]);
+    const offline=startChatDiagnostic("memory-offline","B","offline",[]);
+    online.setMemoryCapture(memoryCapture(all,core));
+    offline.setMemoryCapture(memoryCapture(newest,core));
+    const wireMemory={messages:[{role:"system",content:block},{role:"system",content:block}]};
+    const originalMemory=JSON.stringify(wireMemory);
+    const firstMemory=online.startStep("request");
+    firstMemory.recordMemory(wireMemory,true);
+    offline.startStep("request").recordMemory(wireMemory,true);
+    const memoryTool=online.startStep("tool");
+    online.returned(memoryTool.id);
+    online.startStep("request").recordMemory({messages:[{role:"user",content:block}]},true);
+    online.finish("complete");
+    offline.finish("complete");
+    const regenerated=startChatDiagnostic("memory-regenerated","A","online",[]);
+    regenerated.setMemoryCapture(memoryCapture(ranked,core));
+    regenerated.startStep("request").recordMemory(wireMemory,true);
+    regenerated.finish("complete");
+    const memoryRows=await loadChatDiagnostics("A");
+    check(memoryRows.find(row=>row.id==="memory-regenerated").steps[0].memory.long.selected===0,"regeneration mixed memory selection");
+    const saved=memoryRows.find(row=>row.id==="memory-online").steps;
+    entries[0].content="edited";
+    check(saved[0].memory.long.injection==="included" && saved[0].memory.long.selected===3 &&
+        saved[0].memory.core.injection==="absent" && saved[2].memory.long.injection==="unknown" &&
+        (await loadChatDiagnostics("B")).find(row=>row.id==="memory-offline").steps[0].memory.long.selected===1,
+        "request-specific memory association");
+    check(!JSON.stringify(saved).includes("sentinel-long") && getMemoryExcerpts(firstMemory.id).long.excerpts[0]==="sentinel-long" &&
+        JSON.stringify(wireMemory)===originalMemory && calls===4,"memory privacy, mutation or extra vector calls");
+    const billingUsage = {prompt_tokens:200,completion_tokens:10,prompt_tokens_details:{cached_tokens:100,cache_write_tokens:30},cost:0.01};
+    function billStep(trace, index, stepIndex, defer = false) {
+        const step = trace.startStep("request");
+        const context = {trace, requestNumber:step.requestNumber, toolStepIds:step.toolStepIds, trigger:trace.proactiveKind};
+        const wire = { ...payload, providerKind:"openai-compatible", url:"https://sentinel-private-url.invalid/key",
+            messagesForLog:[{marker:"history sentinel-private-marker"}],
+            body:{model:"sentinel-private-model",tools:[{name:"sentinel-private-tool"}],messages:[{role:"user",content:"sentinel-private-text "+index+" "+stepIndex}]} };
+        captureCacheRequest(wire,"sentinel-private-session",step.id,step.requestSource,context);
+        const ticket = { id:step.id, status:"sentinel-private-policy 1h", session:"sentinel-private-session", round:"sentinel-private-round-"+index,
+            source:step.requestSource, requestNumber:step.requestNumber, toolStepIds:step.toolStepIds, time:Date.now(),
+            policy:{fixed:"1h",history:{state:index===1?"built":"reused",cycleId:"sentinel-private-cycle"}} };
+        startOpusCapture(ticket,trace);
+        const finishStep = () => {
+            finishCacheRequest(step.id,"complete",200,billingUsage);
+            recordOpus(ticket,"complete",billingUsage,"sentinel-private-generation-"+index+"-"+stepIndex,"sentinel-private-provider","sentinel-private-model");
+            step.finish("complete");
+        };
+        if (!defer) finishStep();
+        return { step, finishStep };
+    }
+    const firstTrace = startChatDiagnostic("retention-1","sentinel-private-session","online",[]);
+    const pending = billStep(firstTrace,1,1,true);
+    for(let i=2;i<=11;i++) {
+        const trace=startChatDiagnostic("retention-"+i,"sentinel-private-session","online",[]);
+        const initial=billStep(trace,i,1);
+        const tool=trace.startStep("tool");
+        tool.finish("complete");
+        trace.returned(tool.id);
+        const tail=billStep(trace,i,2);
+        const sample=getCacheDiagnostics().snapshots.find(item=>item.id===tail.step.id);
+        check(sample.previousRequestId===initial.step.id && sample.basis==="round_initial", "tool result missed the same round's first request");
+        const sharedText="sentinel-private-text "+i+" ";
+        check(sample.difference?.messageIndex===1 && sample.difference?.messageOffset===sharedText.length &&
+            sample.difference.sharedChars===sharedText.length &&
+            sample.summary.includes("本条正文开头 "+sharedText.length+" 字符一致"), "first changed message or text offset was not reported");
+        trace.finish("complete");
+    }
+    check(getCacheDiagnostics().groups.length===6 && getOpusLedger().length===11, "in-flight round was not protected");
+    firstTrace.finish("complete");
+    check(getOpusLedger().length===11,"pending reply was evicted before observation finished");
+    pending.finishStep();
+    const prefixes=getCacheDiagnostics().groups;
+    const ledger=getOpusLedger();
+    check(prefixes.map(group=>group.diagnosticRoundId).join()===Array.from({length:5},(_,i)=>"retention-"+(11-i)).join(), "wrong prefix round retention or ordering");
+    check(ledger.map(group=>group.diagnosticRoundId).join()===Array.from({length:10},(_,i)=>"retention-"+(11-i)).join(), "wrong ledger round retention or ordering");
+    check(prefixes.every(group=>group.entries.length===2) && ledger.every(group=>group.entries.length===2), "a retained round lost a request");
+    const prefixJson=exportPrefixDiagnostics(prefixes,"visible");
+    const compared = prefixes[0].entries[1];
+    check(prefixJson.rounds[0].requests[1].difference.sharedChars === compared.difference.sharedChars &&
+        compared.summary.includes("共同正文前缀 "+compared.difference.sharedChars+" 字符"), "summary and exported prefix lengths differ");
+    const opusJson=exportOpusDiagnostics(ledger,"visible");
+    check(prefixJson.roundCount===5 && prefixJson.requestCount===10 && opusJson.roundCount===10 && opusJson.requestCount===20, "export counts wrong");
+    check(prefixJson.rounds[0].requests[1].baseline===prefixJson.rounds[0].requests[0].request &&
+        prefixJson.rounds[0].requests[1].request===opusJson.rounds[0].requests[1].request, "export linkage or shared aliases broken");
+    check(!JSON.stringify([prefixJson,opusJson]).includes("sentinel-") && !JSON.stringify(prefixJson).includes("retention-"), "cache export retained privacy sentinel or real IDs");
+    check(opusJson.rounds[0].reportedTotal===0.02 && opusJson.rounds[0].requests[0].history.originIncluded===false, "missing cost or cycle provenance");
+    const oldTrace=startChatDiagnostic("cleared-round","sentinel-private-session","online",[]);
+    const late=billStep(oldTrace,99,1,true);
+    clearOpusLedger();
+    setCacheDiagnostics(false);
+    setCacheDiagnostics(true);
+    late.finishStep();
+    billStep(oldTrace,99,2);
+    oldTrace.finish("complete");
+    check(getCacheDiagnostics().groups.length===0 && getOpusLedger().length===0, "clear allowed old records to reappear");
+    const largeTrace=startChatDiagnostic("large-round","chat-a","online",[]);
+    const bigStep=largeTrace.startStep("request");
+    captureCacheRequest(payload,"chat-a",bigStep.id,bigStep.requestSource,{trace:largeTrace,bodyText:"x".repeat(8_000_001)});
+    const big=getCacheDiagnostics().snapshots.find(item=>item.id===bigStep.id);
+    check(big?.bodyReleased && !big.body && big.bodyChars===8_000_001,"oversized snapshot discarded metadata or retained text");
+    const {saveMomentPostTask,loadMomentPostTasks}=require("./chat-diagnostic-trace");
+    const atPost=Date.now();
+    for(const id of ["one","two"]) saveMomentPostTask({id,at:atPost,characterId:"demo",trigger:"immediate",
+        state:"published",postId:"post-"+id,requestId:"request-"+id});
+    const publications=await loadMomentPostTasks();
+    check(publications.length===2 && publications.every(row=>row.postId==="post-"+row.id &&
+        row.requestId==="request-"+row.id),"same-time post linkage");
+    const {saveObRetryTask,loadObRetryTasks}=require("./chat-diagnostic-trace");
+    const retryTask={id:"ob-retry",due:Date.now(),source:{roundId:"ob-round",stepId:"ob-step"}};
+    saveObRetryTask({...retryTask,state:"unknown"});
+    saveObRetryTask({...retryTask,state:"complete"});
+    check((await loadObRetryTasks())[0]?.state==="complete","OB retry did not update in place");
+    sessionStorage.setItem("check-after-reload", "yes");
+    location.reload();
+})().catch(error => finish("FAIL " + error.message));
+`;
+new Script(harness);
+fs.writeFileSync(page, "<!doctype html><body>RUNNING<script>" + harness + "</script>");
+const profile = path.join(scratch, "profile");
+const chromeProcess = spawn(chrome, [
+    "--headless", "--disable-gpu", "--disable-background-networking", "--no-first-run",
+    "--disable-extensions", "--no-default-browser-check", "--remote-debugging-port=0",
+    "--user-data-dir=" + profile, pathToFileURL(page).href,
+], { stdio: "ignore", windowsHide: true });
+const pause = () => new Promise(resolve => setTimeout(resolve, 100));
+async function checkBrowser() {
+    const portFile = path.join(profile, "DevToolsActivePort");
+    for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) {
+        assert.equal(chromeProcess.exitCode, null, "Headless Chromium failed to start");
+        await pause();
+    }
+    assert(fs.existsSync(portFile), "Chromium did not provide its local test port");
+    const port = Number(fs.readFileSync(portFile, "utf8").split("\n")[0]);
+    assert(Number.isInteger(port) && port > 0 && port < 65536, "Invalid local test port");
+    const pages = await fetch("http://127.0.0.1:" + port + "/json/list").then(response => response.json());
+    const target = pages.find(item => item.url === pathToFileURL(page).href);
+    assert(target, "Synthetic test page missing");
+    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    try {
+        await Promise.race([
+            new Promise((resolve, reject) => {
+                ws.addEventListener("open", resolve, { once: true });
+                ws.addEventListener("error", reject, { once: true });
+            }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("Browser connection timed out")), 5000).unref()),
+        ]);
+        let status;
+        for (let id = 1; id <= 100; id++) {
+            status = await new Promise((resolve, reject) => {
+                const timeout = setTimeout(() => reject(new Error("Browser response timed out")), 3000);
+                ws.addEventListener("message", event => {
+                    clearTimeout(timeout);
+                    const message = JSON.parse(event.data);
+                    resolve(message.result?.result?.value);
+                }, { once: true });
+                ws.send(JSON.stringify({ id, method: "Runtime.evaluate",
+                    params: { expression: "document.body?.firstChild?.textContent", returnByValue: true } }));
+            });
+            if (/^(PASS|FAIL)/.test(status)) break;
+            await pause();
+        }
+        assert.equal(status, "PASS", status || "Browser check did not complete");
+        console.log("PASS · round linkage, parallel tools, cache, costs, image attempts, retries, refresh, privacy");
+    } finally {
+        ws.close();
+    }
+}
+chromeProcess.on("error", error => { console.error(error.message); process.exitCode = 1; });
+checkBrowser().catch(error => { console.error(error.message); process.exitCode = 1; }).finally(async () => {
+    if (chromeProcess.exitCode === null && chromeProcess.pid) {
+        const exit = new Promise(resolve => chromeProcess.once("exit", resolve));
+        chromeProcess.kill();
+        await Promise.race([exit, new Promise(resolve => setTimeout(resolve, 2000))]);
+    }
+    const resolved = fs.realpathSync(scratch);
+    if (path.dirname(resolved) === fs.realpathSync(os.tmpdir()) && path.basename(resolved).startsWith("float-diagnostics-test-")) {
+        try { fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Profile may still be closing. */ }
+    }
+});

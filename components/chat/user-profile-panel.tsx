@@ -14,6 +14,7 @@ import {
 } from "@/lib/settings-storage";
 import { loadChatAppSettings, saveChatAppSettings } from "@/lib/chat-storage";
 import type { UserIdentity } from "@/components/settings/user-identity";
+import { ApiLogEntry } from "./api-log-entry";
 import { getApiLogs, clearApiLogs, type DebugInfo } from "@/lib/chat-engine";
 import type { FollowUpConfig } from "@/lib/settings-storage";
 import { PageShell } from "@/components/ui/page-shell";
@@ -71,6 +72,7 @@ import { BINDING_ACCENTS, CONTENT_APP_ACCENTS } from "@/lib/ui-accent-colors";
 
 type UserProfilePanelProps = {
     onClose: () => void;
+    onOpenDiagnosticRequest?: (roundId: string, requestId: string) => void;
     className?: string;
 };
 
@@ -152,7 +154,7 @@ function isBrowserNotificationGranted(): boolean {
 /* ══════════════════════════════════════════
    Main export
    ══════════════════════════════════════════ */
-export function UserProfilePanel({ onClose, className }: UserProfilePanelProps) {
+export function UserProfilePanel({ onClose, onOpenDiagnosticRequest, className }: UserProfilePanelProps) {
     const [showFollowUpEditor, setShowFollowUpEditor] = useState(false);
     const [showApiLog, setShowApiLog] = useState(false);
     const [showStickerManager, setShowStickerManager] = useState(false);
@@ -269,7 +271,12 @@ export function UserProfilePanel({ onClose, className }: UserProfilePanelProps) 
         );
     }
     if (showApiLog) {
-        return <ApiLogViewer onBack={() => { window.dispatchEvent(new CustomEvent("chat-hide-tabbar", { detail: false })); setShowApiLog(false); }} />;
+        return <ApiLogViewer onBack={() => { window.dispatchEvent(new CustomEvent("chat-hide-tabbar", { detail: false })); setShowApiLog(false); }}
+            onOpenDiagnosticRequest={onOpenDiagnosticRequest ? (roundId, requestId) => {
+                window.dispatchEvent(new CustomEvent("chat-hide-tabbar", { detail: false }));
+                setShowApiLog(false);
+                onOpenDiagnosticRequest(roundId, requestId);
+            } : undefined} />;
     }
     if (showCSSEditor) {
         return <ChatCSSEditor onBack={() => { setShowCSSEditor(false); }} />;
@@ -699,7 +706,10 @@ function FollowUpSettingsEditor({ onBack }: { onBack: () => void }) {
 /* ══════════════════════════════════════════
    API Log Viewer (sub-page)
    ══════════════════════════════════════════ */
-function ApiLogViewer({ onBack }: { onBack: () => void }) {
+function ApiLogViewer({ onBack, onOpenDiagnosticRequest }: {
+    onBack: () => void;
+    onOpenDiagnosticRequest?: (roundId: string, requestId: string) => void;
+}) {
     const [logs, setLogs] = useState<DebugInfo[]>([]);
     const [expandedId, setExpandedId] = useState<string | null>(null);
     // 来源过滤：hiddenSources 里记录被取消勾选的来源；空集 = 全部显示。
@@ -766,7 +776,7 @@ function ApiLogViewer({ onBack }: { onBack: () => void }) {
             ) : undefined}
         >
             <div className="page-menu">
-                <CacheDiagnosticsPanel />
+                <CacheDiagnosticsPanel onOpenRequest={onOpenDiagnosticRequest} />
                 {logs.length === 0 ? (
                     <div className="ui-empty">
                         <span className="menu-desc">还没有 API 调用记录</span>
@@ -852,45 +862,7 @@ function ApiLogViewer({ onBack }: { onBack: () => void }) {
                                             </div>
                                         </button>
 
-                                        {isOpen && (
-                                            <div className="api-log-panel">
-                                                <div className="font-bold px-1 pt-3 pb-2 text-[var(--c-warning)]">
-                                                    Prompt ({log.messages.length} 条消息)
-                                                </div>
-                                                {log.messages.map((m, i) => (
-                                                    <div key={i} className="api-log-entry" data-role={m.role}>
-                                                        <div className="flex items-center gap-[6px] mb-1 flex-wrap">
-                                                            <span className="font-bold text-[var(--log-role-color)]">
-                                                                [{i}] {m.role}
-                                                            </span>
-                                                            {(m as any).marker && (
-                                                                <span className="api-log-marker">
-                                                                    {(m as any).marker}
-                                                                </span>
-                                                            )}
-                                                        </div>
-                                                        <div className="whitespace-pre-wrap break-all leading-[1.4]">
-                                                            {m.content}
-                                                        </div>
-                                                    </div>
-                                                ))}
-                                                {log.reasoning && (
-                                                    <>
-                                                        <div className="font-bold px-1 pt-3 pb-2 text-[var(--c-warning)]">
-                                                            思维链（Reasoning）
-                                                        </div>
-                                                        <div className="api-log-reasoning whitespace-pre-wrap break-all leading-[1.4]">
-                                                            {log.reasoning}
-                                                        </div>
-                                                    </>
-                                                )}
-                                                {log.streamEnd && <div className="mt-3">{log.streamEnd.requestId && <span>请求编号 {log.streamEnd.requestId} · </span>}流式结束原因 {log.streamEnd.finishReason ?? "未收到"} · [DONE] {log.streamEnd.doneMarker ? "已收到" : "未收到"} · 请求输出上限 {log.streamEnd.requestedMaxTokens ?? "未发送"} · 耗时 {(log.streamEnd.elapsedMs / 1000).toFixed(1)} 秒</div>}
-                                                <div className="font-bold mt-3 mb-[6px] text-[var(--c-danger)]">AI 原始回复</div>
-                                                <div className="api-log-response whitespace-pre-wrap break-all leading-[1.4]">
-                                                    {log.rawResponse}
-                                                </div>
-                                            </div>
-                                        )}
+                                        {isOpen && <ApiLogEntry log={log} />}
                                     </div>
                                 );
                             })}

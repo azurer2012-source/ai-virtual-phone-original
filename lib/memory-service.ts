@@ -6,6 +6,7 @@ import { loadMemoryEntriesByType } from "./memory-storage";
 import { resolveAuxiliaryApiConfig } from "./settings-storage";
 import { generateEmbedding, resolveEmbeddingModel, cosineSimilarity } from "./memory-embedding";
 import { estimateTokens } from "./token-counter";
+import { excerpt, type SelectionDraft as Selection } from "./memory-diagnostics";
 
 /**
  * Retrieve relevant long-term memories for prompt injection.
@@ -18,9 +19,14 @@ import { estimateTokens } from "./token-counter";
 export async function retrieveMemoriesForPrompt(
     characterId: string,
     currentContext: string,
-    config: MemoryConfig
+    config: MemoryConfig,
+    report?: Selection,
 ): Promise<MemoryEntry[]> {
     const longTermEntries = await loadMemoryEntriesByType(characterId, "long_term");
+    if (report) {
+        report.total = longTermEntries.length;
+        report.method = !longTermEntries.length ? "empty" : !currentContext.trim() ? "no_context" : "selection_error";
+    }
     if (longTermEntries.length === 0 || !currentContext.trim()) return [];
 
     const budget = config.longTermTokenBudget;
@@ -33,13 +39,16 @@ export async function retrieveMemoriesForPrompt(
 
     // Strategy 1: all fit within budget → return all
     if (totalTokens <= budget) {
+        if (report) Object.assign(report, { method: "all", candidates: longTermEntries.length, selected: longTermEntries.length, used: totalTokens });
         return longTermEntries;
     }
 
     // Strategy 2: vector recall enabled + embedding API configured → vector search, fill by relevance
     const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
+    let fallback: Selection["fallback"] = config.vectorRecallEnabled ? "unconfigured" : "disabled";
     if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
         const queryEmbedding = await generateEmbedding(currentContext, embeddingApiConfig);
+        fallback = queryEmbedding ? "no_vectors" : "no_query";
         if (queryEmbedding) {
             const withEmbeddings = longTermEntries.filter(m => m.embedding && m.embedding.length > 0);
             if (withEmbeddings.length > 0) {
@@ -48,7 +57,14 @@ export async function retrieveMemoriesForPrompt(
                     score: cosineSimilarity(queryEmbedding, entry.embedding!),
                 }));
                 scored.sort((a, b) => b.score - a.score);
-                return fillByBudget(scored.map(s => s.entry), budget);
+                const result = fillByBudget(scored.map(s => s.entry), budget, report);
+                if (report) {
+                    report.method = "vector";
+                    const next = scored.slice(result.length, result.length + 3);
+                    report.alternatives = next.map(s => excerpt(s.entry));
+                    report.scores = next.map(s => s.score);
+                }
+                return result;
             }
         }
     }
@@ -57,14 +73,21 @@ export async function retrieveMemoriesForPrompt(
     const sorted = [...longTermEntries].sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
-    return fillByBudget(sorted, budget);
+    const result = fillByBudget(sorted, budget, report);
+    if (report) Object.assign(report, { method: "recent", fallback });
+    return result;
 }
 
 export async function retrieveCoreMemoriesForPrompt(
     characterId: string,
     config: MemoryConfig,
+    report?: Selection,
 ): Promise<MemoryEntry[]> {
     const coreEntries = await loadMemoryEntriesByType(characterId, "core");
+    if (report) {
+        report.total = coreEntries.length;
+        report.method = coreEntries.length ? "selection_error" : "empty";
+    }
     if (coreEntries.length === 0) return [];
 
     const sorted = [...coreEntries].sort((a, b) => {
@@ -76,11 +99,13 @@ export async function retrieveCoreMemoriesForPrompt(
         return bDate.localeCompare(aDate);
     });
 
-    return fillByBudget(sorted, config.coreMemoryTokenBudget);
+    const result = fillByBudget(sorted, config.coreMemoryTokenBudget, report);
+    if (report) report.method = "core";
+    return result;
 }
 
 /** Pick entries in order until token budget is exhausted. */
-function fillByBudget(entries: MemoryEntry[], budget: number): MemoryEntry[] {
+function fillByBudget(entries: MemoryEntry[], budget: number, report?: Selection): MemoryEntry[] {
     const result: MemoryEntry[] = [];
     let used = 0;
     for (const entry of entries) {
@@ -89,5 +114,6 @@ function fillByBudget(entries: MemoryEntry[], budget: number): MemoryEntry[] {
         result.push(entry);
         used += tokens;
     }
+    if (report) Object.assign(report, { used, candidates: entries.length, selected: result.length });
     return result;
 }

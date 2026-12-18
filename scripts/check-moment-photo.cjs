@@ -7,6 +7,13 @@ function load(name) {
     new Function("exports","require",js)(exports, id => imports[id] ?? {});
     return imports["./"+name] = exports;
 }
+const imageAttempts = [];
+load("image-diagnostics");
+imports["./image-diagnostics"].startImageDiagnostic = (target, manual, roundId) => {
+    const item = { ...target, manual, roundId, stages: [] };
+    imageAttempts.push(item);
+    return { trace: (name, http) => item.stages.push({ name, http }), finish: outcome => item.outcome = outcome };
+};
 global.window = new EventTarget();
 const logs = new Map();
 global.localStorage = {setItem:(k,v)=>logs.set(k,v),getItem:k=>logs.get(k),removeItem:k=>logs.delete(k)};
@@ -22,12 +29,60 @@ const update=(id,patch)=>{const i=posts.findIndex(p=>p.id===id);if(i>=0)return p
 imports["./moments-storage"] = {loadMomentPosts:()=>posts,updateMomentPost:update,persistMomentPhoto:async(id,p)=>{if(failCommit)throw Error("db");return update(id,p)}};
 const api=load("image-generation-service");
 const {runMomentPhoto}=load("moment-photo");
+let chatMessage;
+imports["./chat-storage"] = {
+    updateChatMessage: (_id, patch) => chatMessage = { ...chatMessage, ...patch },
+    syncChatGeneratedImagePromptText: () => {},
+};
+const {generateAndApplyChatGeneratedImage,retryChatGeneratedImage}=load("generated-image-retry");
 const make=id=>{const p={id,authorType:"character",authorId:"c"};posts.push(p);return p};
 const run=(p,manual=false)=>runMomentPhoto(p,"private-prompt",false,manual);
 let requests=[], reply;
 global.fetch=async(url,opts)=>{requests.push([url,opts.method||"GET"]);return reply(url,opts)};
 const success=()=>new Response(' @@RESULT@@{"httpStatus":200,"b64":"YWJj","source":"base64","upstreamStatus":200}');
+async function checkPostTasks() {
+    const engine = fs.readFileSync("lib/moments-engine.ts","utf8");
+    const extract = name => {
+        const start = engine.indexOf("async function "+name+"(");
+        assert.ok(start >= 0);
+        return engine.slice(start,engine.indexOf("\n}",start)+2);
+    };
+    const tasks=[], photos=[];
+    let scenario="ok", calls=0, stored=0;
+    const noop=()=>{};
+    class ChatEngineError extends Error { details={httpStatus:429}; }
+    const mocks={
+        ChatEngineError, console:{warn:noop}, updateScheduleAfterPost:noop,
+        resolveAssemblerInput:async()=>({input:{},apiConfig:{},character:{name:"private-name"}}),
+        assemblePromptPayload:()=>[], parseActionTags:cleanText=>({cleanText,actions:[]}),
+        parseMomentPostResponse:content=>scenario==="invalid"?null:{content,photoDescription:"private-photo"},
+        sendLLMRequest:async(...args)=>{
+            args.at(-1).momentTask.requestId="req-"+(++calls);
+            if(scenario==="fail") throw new ChatEngineError("hidden-key");
+            return "private-body";
+        },
+        findRecentDuplicateMomentPost:()=>scenario==="duplicate",loadChatContacts:()=>[],
+        addMomentPost:()=>({id:"p"+(++stored)}),attachMomentPhotoInBackground:id=>photos.push(id),
+        incrementEventCounter:noop,maybeRunSummarization:async()=>{},dispatchMomentsUpdated:noop,
+        generateNPCReactions:noop,saveMomentPostTask:task=>tasks.push(task),
+    };
+    const js=ts.transpileModule("let isGenerating=false;\n"+extract("triggerAIPost")+"\n"+extract("callLLM"),
+        {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+    const trigger=new Function(...Object.keys(mocks),js+";return triggerAIPost")(...Object.values(mocks));
+    await trigger("a");
+    await trigger("b","immediate");
+    for(scenario of ["duplicate","invalid","fail"]) await trigger("a");
+    assert.deepEqual(tasks.map(t=>t.state),["published","published","duplicate","invalid","request_failed"]);
+    assert.deepEqual(photos,["p1","p2"]);
+    assert.equal(tasks[0].trigger,"scheduled");
+    assert.equal(tasks[1].trigger,"immediate");
+    assert.equal(tasks[1].postId,"p2");
+    assert.equal(tasks[4].http,429);
+    assert.equal(tasks[4].requestId,"req-5");
+    assert.doesNotMatch(JSON.stringify(tasks),/private-|hidden-key/);
+}
 (async()=>{
+    await checkPostTasks();
     reply=success;
     const a=make("a");
     const results=await Promise.allSettled([run(a),run(a,true)]);
@@ -50,6 +105,13 @@ const success=()=>new Response(' @@RESULT@@{"httpStatus":200,"b64":"YWJj","sourc
         if(phase==="commit")assert.equal(writes,count);
     }
     assert.equal(requests.length,2);
+    for (const id of ["save", "commit"]) {
+        const [failed,retried] = imageAttempts.filter(row => row.objectId === id);
+        assert.equal(failed.outcome,"failed");
+        assert.equal(retried.outcome,"complete");
+        assert(retried.stages.some(stage=>stage.name==="复用本页图片，不再生图"));
+        assert(!retried.stages.some(stage=>stage.name==="站点服务端提交"));
+    }
     imports["undici"]={ProxyAgent:class {}};
     const route=load("../app/api/image-generation/route");
     requests=[];
@@ -69,12 +131,28 @@ const success=()=>new Response(' @@RESULT@@{"httpStatus":200,"b64":"YWJj","sourc
     assert.doesNotMatch(JSON.stringify(log.photoLogs()),/private-prompt|hidden-key|example.invalid|YWJj/);
     settings.requestMode="server";reply=success;
     assert.equal((await api.generateImageFromConfiguredApi({description:"chat"})).mediaRef,"chat-ref");
+    requests=[];reply=success;
+    chatMessage = {id:"chat-image",sessionId:"chat-a",mediaType:"image",mediaData:{label:"private-prompt",imageGenerationStatus:"pending"}};
+    const originalStore=imports["./media-cache-storage"].storeMediaBlob;
+    imports["./media-cache-storage"].storeMediaBlob=async()=>{throw new DOMException("private-prompt","QuotaExceededError")};
+    await assert.rejects(generateAndApplyChatGeneratedImage(chatMessage,"c",{roundId:"round-a"}));
+    imports["./media-cache-storage"].storeMediaBlob=originalStore;
+    await retryChatGeneratedImage(chatMessage,"c");
+    const [chatFailed, chatRetried] = imageAttempts.filter(row => row.objectId === "chat-image");
+    assert.equal(chatFailed.roundId,"round-a");
+    assert.equal(chatFailed.outcome,"failed");
+    assert(chatFailed.stages.some(stage=>stage.name==="保存图片"));
+    assert(chatFailed.stages.some(stage=>stage.name==="存储空间不足"));
+    assert.equal(chatRetried.manual,true);
+    assert.equal(chatRetried.outcome,"complete");
+    assert.equal(requests.length,2);
+    assert.doesNotMatch(JSON.stringify(imageAttempts),/private-prompt|hidden-key|example.invalid|YWJj/);
     process.env.NEXT_PUBLIC_IMAGE_GEN_PROXY_URL="https://proxy.invalid";
     requests=[];reply=()=>{throw TypeError("network")};
     await assert.rejects(load("image-generation-service").generateImageAsset({description:"test"}));
     assert.equal(requests.length,1);
     assert.match(requests[0][0],/^https:\/\/proxy\.invalid/);
     log.clearPhotoLogs(); assert.equal(log.photoLogs().length,0);
-    console.log("PASS single POST, proxy, direct download failure, broken stream, concurrent retry, asset reuse, chat compatibility and log privacy");
+    console.log("PASS scheduled/immediate post linkage, duplicate, invalid, HTTP 429, single POST, proxy, direct download failure, broken stream, concurrent retry, asset reuse, chat compatibility and log privacy");
 })().catch(e=>{console.error(e);process.exitCode=1});
 

@@ -3,6 +3,7 @@ import { saveChatImageToIndexedDB } from "./chat-asset-storage";
 import { startPhotoLog, type PhotoTrace } from "./moment-photo-log";
 import { loadMomentPosts, updateMomentPost, persistMomentPhoto } from "./moments-storage";
 import type { MomentPost } from "./moments-types";
+import { imageFailureCategory, startImageDiagnostic } from "./image-diagnostics";
 
 const active = new Set<string>();
 // A storage failure can be retried without another POST while this page stays open.
@@ -13,15 +14,22 @@ const notify = () => window.dispatchEvent(new CustomEvent("moments-updated"));
 export async function runMomentPhoto(post: MomentPost, description: string, reference: boolean, manual: boolean, signal?: AbortSignal) {
     const id = post.id;
     const busy = "此帖已有配图任务，未重复提交。";
-    if (active.has(id)) throw new Error(busy);
+    const redraw = description.trim() !== (post.photoDescription ?? "").trim() || reference !== (post.photoUseReferenceImage === true);
+    const diagnostic = startImageDiagnostic({ kind: "moment", sessionId: "", objectId: id }, manual, undefined, redraw);
+    const skip = (stage: string, reason: string): never => {
+        diagnostic.trace(stage);
+        diagnostic.finish("skipped");
+        throw new Error(reason);
+    };
+    if (active.has(id)) return skip("已有在途任务，未提交", busy);
     active.add(id);
     const run = async () => {
         const current = loadMomentPosts().find(p => p.id === id);
         if (!current || current.photoUrl !== post.photoUrl || (!manual && current.photoUrl))
-            throw new Error("帖子已删除或配图已更新，未提交。");
+            return skip("对象已变化，未提交", "帖子已删除或配图已更新，未提交。");
         const log = startPhotoLog(manual);
         let stage = "准备配图";
-        const trace: PhotoTrace = (step, status) => { stage = step; log(step, status) };
+        const trace: PhotoTrace = (step, status) => { stage = step; log(step, status); diagnostic.trace(step, status); };
         trace(stage);
         if (manual) {
             updateMomentPost(id, { photoGenerationStatus: "pending", photoGenerationError: undefined });
@@ -54,14 +62,14 @@ export async function runMomentPhoto(post: MomentPost, description: string, refe
             });
             recoverable.delete(id);
             trace("完成");
+            diagnostic.finish("complete");
             notify();
             return updated;
         } catch (err) {
-            const msg = err instanceof Error ? err.message : "";
-            const cause = signal?.aborted ? "已取消" : msg === "未配置" ? "配置未启用或不完整" :
-                /超时|中断|abort/i.test(msg) ? "超时或中断" : /QuotaExceeded/.test(String(err)) ? "存储空间不足" :
-                /解析|图片字段/.test(msg) ? "响应格式异常" : "未完成";
+            const cause = imageFailureCategory(err, signal);
             log(cause);
+            diagnostic.trace(cause);
+            diagnostic.finish(signal?.aborted ? "cancelled" : "failed");
             const reason = stage + " · " + cause + "。请先核对扣费，再决定是否重试。";
             updateMomentPost(id, { photoGenerationStatus: "failed", photoGenerationError: reason });
             notify();
@@ -71,7 +79,7 @@ export async function runMomentPhoto(post: MomentPost, description: string, refe
     try {
         if (typeof navigator === "undefined" || !navigator.locks) return await run();
         return await navigator.locks.request("float-photo-" + id, { ifAvailable: true }, async lock => {
-            if (!lock) throw new Error(busy);
+            if (!lock) return skip("已有在途任务，未提交", busy);
             return run();
         });
     } finally { active.delete(id) }

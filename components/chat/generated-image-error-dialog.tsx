@@ -9,9 +9,11 @@ import { createPortal } from "react-dom";
 export function GeneratedImageErrorDialog({
     message,
     onClose,
+    onOpenDiagnostics,
 }: {
     message: string;
     onClose: () => void;
+    onOpenDiagnostics?: () => void;
 }) {
     if (typeof document === "undefined") return null;
     return createPortal(
@@ -40,6 +42,7 @@ export function GeneratedImageErrorDialog({
                     <p className="chat-generated-image-error-text">{message}</p>
                 </div>
                 <div className="modal-footer" data-ui="modal-footer">
+                    {onOpenDiagnostics && <button type="button" className="ui-btn" onClick={onOpenDiagnostics}>查看诊断</button>}
                     <button className="ui-btn ui-btn-primary" onClick={onClose}>知道了</button>
                 </div>
             </div>

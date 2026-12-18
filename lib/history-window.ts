@@ -2,7 +2,15 @@ import type { ChatMessage } from "./chat-storage";
 import type { LlmRequestMessage } from "./llm-provider-adapter";
 
 type Item = { tokens: number } & ({ kind: "entry"; sourceTag: string; entryId: string; length?: number } | { kind: "history"; msgIdx: number });
-type Anchor = { start: string; end: string; digest: string[]; version: string; writes: number; round: string; at: number };
+type Anchor = { start: string; end: string; digest: string[]; version: string; writes: number; round: string; at: number;
+    cycleId?: string; cycleStartedAt?: number };
+export type HistoryWindowDiagnostic = {
+    state: "built" | "rebuilt" | "reused" | "paused" | "observing" | "unavailable" | "disabled";
+    reason?: "first" | "limit" | "settings" | "rewrite_pause" | "validation_pause" | "validation" | "not_enabled";
+    cycleId?: string;
+    cycleStartedAt?: number;
+    windowSummary?: string;
+};
 export type WindowJob = { saved?: () => void };
 type Wire = { role: string; content: unknown; tool_calls?: unknown };
 type Draft = {
@@ -12,6 +20,7 @@ type Draft = {
     reason?: string; keep?: boolean; proposed?: Anchor; failed?: boolean;
     alternative?: LlmRequestMessage[]; original?: LlmRequestMessage[];
     stats?: string; sent?: LlmRequestMessage[]; first?: string[];
+    diagnostic?: HistoryWindowDiagnostic;
 };
 const latest = new Map<string, string>();
 const observed = new Map<string, string[]>();
@@ -213,10 +222,27 @@ export function applyWindow(d: Draft, body: Record<string, unknown>, messages: L
     const wire = body.messages as Wire[];
     const label = (d.continuation ? "工具后续 · " : "") + d.mode + " · ";
     const report = (why: string, used = false) => {
-        const size = (used ? d.size : d.baseSize) ?? 0;
-        const max = d.enabled ? d.budget + d.growth : d.budget;
-        return label + why + (d.observe ? " · H " + d.budget + " / 上限 " + max + " / 当前估算 " + size + (used ? " / 剩余增长空间 " + Math.max(0, max - size) : " / 未启用增长区间")
-            + " · " + (d.stats ?? "") : "") + " · " + status;
+        const reason = d.reason;
+        const paused = reason?.includes("已暂停");
+        d.diagnostic = used ? {
+            state: d.keep || d.continuation ? "reused" : d.old ? "rebuilt" : "built",
+            reason: !d.keep && !d.continuation ? !d.old ? "first" : reason?.startsWith("超过上限") ? "limit" : "settings" : undefined,
+            cycleId: d.proposed?.cycleId,
+            cycleStartedAt: d.proposed?.cycleStartedAt,
+        } : {
+            state: paused ? "paused" : d.observe && !d.enabled && !d.failed ? "observing" : d.enabled || d.failed ? "unavailable" : "disabled",
+            reason: paused ? reason?.startsWith("连续重写") ? "rewrite_pause" : "validation_pause"
+                : d.failed || d.enabled ? "validation" : "not_enabled",
+            cycleId: d.old?.cycleId,
+            cycleStartedAt: d.old?.cycleStartedAt,
+        };
+        if (d.observe) {
+            const size = used ? d.size : d.baseSize;
+            const max = d.enabled ? d.budget + d.growth : d.budget;
+            d.diagnostic.windowSummary = "H " + d.budget + " / 上限 " + max + " / 当前估算 " + (size ?? "未知")
+                + (!used ? " / 未启用增长区间" : " / 周期余量 " + (size === undefined ? "未知" : Math.max(0, max - size) + " token"));
+        }
+        return label + why + (d.observe ? " · " + d.diagnostic.windowSummary + " · " + (d.stats ?? "") : "") + " · " + status;
     };
     const fail = (why: string) => { d.failed = true; d.reason = why; return report("常规历史 · " + why) };
     const { open, close } = region(messages);
@@ -294,7 +320,9 @@ export function applyWindow(d: Draft, body: Record<string, unknown>, messages: L
     last.content = [{ type: "text", text: last.content, cache_control: { type: "ephemeral", ttl: "1h" } }];
     d.sent = [...messages.slice(0, open), opening, ...mid, ...messages.slice(close)];
     wire.splice(open, close - open, encodedOpening, ...blocks);
-    d.proposed ??= { start: d.start, end: d.end, digest, version: d.version, writes: d.keep ? (d.old?.writes ?? 0) : 0, round: d.round, at: Date.now() };
+    const at = Date.now();
+    d.proposed ??= { start: d.start, end: d.end, digest, version: d.version, writes: d.keep ? (d.old?.writes ?? 0) : 0, round: d.round, at,
+        cycleId: d.keep ? d.old?.cycleId : d.round, cycleStartedAt: d.keep ? d.old?.cycleStartedAt : at };
     if (!d.continuation && d.keep && d.old && Date.now() - d.old.at < 3600000 && !tracking.has(d.round)) {
         tracking.set(d.round, { key: d.key, state: d.proposed });
         if (tracking.size > 100) tracking.delete(tracking.keys().next().value!);

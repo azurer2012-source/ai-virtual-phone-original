@@ -44,6 +44,7 @@ export type LlmRequestPayload = {
     opusStatus?: string;
     opusContinuation?: boolean;
     opusRound?: string;
+    opusCachePolicy?: { fixed: "1h" | "5m" | "off" | "unavailable"; history?: import("./history-window").HistoryWindowDiagnostic };
 };
 
 export type LlmParsedResponse = {
@@ -584,7 +585,10 @@ function buildOpenAICompatibleRequest(
     }
     const opusStatus = draft ? applyWindow(draft, body, messages, status, encode) : status;
     return {
-        ...(opus ? { opusRound: config.opusRound, opusStatus, opusContinuation: continuation } : {}),
+        ...(opus ? { opusRound: config.opusRound, opusStatus, opusContinuation: continuation, opusCachePolicy: {
+            fixed: status === "固定前缀 1h" ? "1h" : status === "固定前缀 5m" ? "5m" : status === "固定缓存关闭" ? "off" : "unavailable",
+            history: draft?.diagnostic,
+        } } : {}),
         url: buildChatCompletionsUrl(baseUrl),
         headers: buildRequestHeaders(config, baseUrl),
         body,

@@ -84,11 +84,20 @@ type ChatMessageListProps = {
     activeSession: ChatSession | null;
     onSelectSession: (session: ChatSession | null) => void;
     onSelectMascot: () => void;
+    diagnostics: React.ReactNode;
+    onCloseDiagnostics: () => void;
+    onOpenDiagnostics: () => void;
 };
 
-export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, onSelectMascot }: ChatMessageListProps) {
+export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, onSelectMascot, diagnostics, onCloseDiagnostics, onOpenDiagnostics }: ChatMessageListProps) {
     const [sessions, setSessions] = useState<ChatSession[]>([]);
     const [listFilter, setListFilter] = useState("");
+    const bodyRef = React.useRef<HTMLDivElement>(null);
+    const chatScroll = React.useRef(0);
+    const diagnosing = !!diagnostics;
+    React.useLayoutEffect(() => {
+        if (bodyRef.current) bodyRef.current.scrollTop = diagnosing ? 0 : chatScroll.current;
+    }, [diagnosing]);
     const [listTab, setListTab] = useState<"all" | "private" | "group">("all");
     const [showPlusMenu, setShowPlusMenu] = useState(false);
     const plusMenuRef = React.useRef<HTMLSpanElement>(null);
@@ -180,7 +189,7 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
 
     return (
         <div className="relative flex-1 h-full">
-            <PageShell
+            <PageShell bodyRef={bodyRef} className={diagnosing ? "chat-diagnostics-page" : undefined}
                 leftAction={
                     <div className="flex items-center min-w-max">
                         <button className="page-back-btn shrink-0 mr-2" type="button" onClick={onCloseApp} aria-label="返回">
@@ -251,11 +260,11 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
                     </span>
                 }
             >
-                <div className="px-5 pt-5 pb-3">
-                    <div className="flex items-center justify-between mb-4 mt-2">
-                        <span className="ts-28 font-bold text-[var(--c-text-title)]">Chats</span>
+                <div className={diagnosing ? "px-5 pt-5" : "px-5 pt-5 pb-3"}>
+                    <div className={"flex items-center justify-between mt-2 " + (diagnosing ? "mb-2" : "mb-4")}>
+                        <span className="ts-28 font-bold text-[var(--c-text-title)]">{diagnosing ? "诊断中心" : "Chats"}</span>
                     </div>
-                    <div className="chat-search-bar">
+                    {!diagnosing && <div className="chat-search-bar">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--c-icon)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                         <input
                             className="chat-search-input ts-15 w-full bg-transparent outline-none text-[var(--c-text-title)] placeholder:text-[var(--c-icon)]"
@@ -263,21 +272,32 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
                             value={listFilter}
                             onChange={(e) => setListFilter(e.target.value)}
                         />
+                    </div>}
+                </div>
+                <div className="chat-list-switcher flex items-center gap-2 px-5">
+                    <div className="chat-list-tabs min-w-0" style={{ flexShrink: 1 }}>
+                        {(["all", "private", "group"] as const).map(tab => (
+                            <button
+                                key={tab}
+                                type="button"
+                                className={`chat-list-tab${!diagnosing && listTab === tab ? " active" : ""}`}
+                                aria-pressed={!diagnosing && listTab === tab}
+                                onClick={() => { setListTab(tab); if (diagnosing) onCloseDiagnostics(); }}
+                            >
+                                {{ all: "All", private: "Private", group: "Groups" }[tab]}
+                            </button>
+                        ))}
+                    </div>
+                    <div className="ml-auto shrink-0 pb-1">
+                        <button type="button" className={diagnosing ? "chat-list-tab active" : "chat-list-tab"}
+                            aria-pressed={diagnosing} aria-label="诊断中心" onClick={() => {
+                                if (diagnosing) return;
+                                chatScroll.current = bodyRef.current?.scrollTop ?? 0;
+                                onOpenDiagnostics();
+                            }}>诊断</button>
                     </div>
                 </div>
-                <div className="chat-list-tabs" style={{ paddingLeft: 20, paddingRight: 20 }}>
-                    {(["all", "private", "group"] as const).map(tab => (
-                        <button
-                            key={tab}
-                            type="button"
-                            className={`chat-list-tab${listTab === tab ? " active" : ""}`}
-                            onClick={() => setListTab(tab)}
-                        >
-                            {{ all: "All", private: "Private", group: "Groups" }[tab]}
-                        </button>
-                    ))}
-                </div>
-                <div className="px-5 pt-2 flex flex-col">
+                {diagnosing ? diagnostics : <div className="px-5 pt-2 flex flex-col">
                     {(() => {
                             const contactIds = new Set(loadChatContacts().map(c => c.characterId));
                             const allChars = loadCharacters();
@@ -330,7 +350,7 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
                                 </>
                             );
                         })()}
-                </div>
+                </div>}
             </PageShell>
 
             {/* Add Friend Search Modal */}

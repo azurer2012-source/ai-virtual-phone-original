@@ -730,6 +730,7 @@ type ImageRequest = {
 export async function generateImageFromConfiguredApi(params: ImageRequest): Promise<ImageGenerationResult | null> {
   const result = await generateImageAsset(params);
   if (!result) return null;
+  params.trace?.("保存图片");
   const mediaRef = await storeMediaBlob(result.blob, result.mimeType, "image");
   throwIfAborted(params.signal);
   return { ...result, mediaRef };

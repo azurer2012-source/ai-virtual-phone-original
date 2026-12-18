@@ -13,6 +13,7 @@ import { isPersonalPushCloudActive, loadPersonalPushCloudState, personalPushFetc
 import { removeTimedWakeSchedule } from "./timed-wake-storage";
 import { appendBridgeFeed } from "./reality-bridge/storage";
 import { loadScreenChatSettings, saveScreenChatAck } from "./reality-bridge/storage";
+import { startOutboxProactiveDiagnostic } from "./proactive-diagnostics";
 
 type OutboxEntry = {
     id: string;
@@ -29,6 +30,7 @@ type OutboxEntry = {
         appId?: string;
         appTags?: string[];
         followUpCount?: number;
+        diagnosticAnchorMessageId?: string;
         armAt?: string;
         /** 云端触发快捷动作失败的摘要；成功时不带这个字段 */
         shortcutDeliveryError?: string;
@@ -230,14 +232,23 @@ export async function consumeServerOutbox(options?: { silent?: boolean; force?: 
                             name: rawMarker.name,
                         }
                         : undefined;
+                    const anchor = existingMessages.find(message => message.id === meta.diagnosticAnchorMessageId);
+                    const trace = startOutboxProactiveDiagnostic(
+                        { id: entry.id, triggerKey: entry.trigger_key }, sessionId, anchor?.id, followUpIndex,
+                        session.isGroup ? undefined : session.contactId,
+                    );
                     const { hasVisible, newCount, stateValues } = await parseAndSaveResponse(
                         text,
                         sessionId,
                         meta.prevCount ?? 0,
                         followUpIndex,
                         existingMessages,
-                        { silent: options?.silent !== false, ...(shortcutMarker ? { shortcutMarker } : {}) },
-                    );
+                        { silent: options?.silent !== false, trace, ...(shortcutMarker ? { shortcutMarker } : {}) },
+                    ).catch(error => {
+                        trace?.finish("failed");
+                        throw error;
+                    });
+                    trace?.finish(hasVisible ? "complete" : "no_output");
                     if (hasVisible && newCount < 10) scheduleFollowUp(sessionId, newCount, stateValues);
                     clearTimedWakeIfHandled(entry.trigger_key);
                     consumedIds.push(entry.id);

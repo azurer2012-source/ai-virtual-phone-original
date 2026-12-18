@@ -19,7 +19,10 @@ import { PhotoInputModal, TextPhotoModal, VoiceRecordModal, RedPacketModal, Loca
 import { EmojiPanel, StickerPanel } from "./emoji-panel";
 import { StickerSearchSuggest } from "./sticker-search-suggest";
 import { StateValuesPanel } from "./state-values-panel";
+import { ChatDiagnosticsDialog } from "./chat-diagnostics-dialog";
+import { onlineInputs, startChatDiagnostic, type ChatDiagnosticTrace, type DiagnosticMessageTarget } from "@/lib/chat-diagnostic-trace";
 import { generateChatCompletion, generateOfflineChatCompletion, flattenCompletionResult, ChatEngineError } from "@/lib/chat-engine";
+import { formatOfflineReplyFailure } from "@/lib/chat-reply-error";
 import { formatOfflineTurnXml as formatOfflineTurnXmlShared, buildOfflinePromptHistory as buildOfflinePromptHistoryShared } from "@/lib/offline-prompt-builder";
 import { getStatusRegionConfig, isCustomStatusRegionActive } from "@/lib/chat-status-region";
 import { CustomStatusFrame } from "@/components/chat/custom-status-frame";
@@ -309,6 +312,7 @@ type ActiveGenerationRun = {
 };
 
 type GenerationRunGuard = {
+    trace?: ChatDiagnosticTrace;
     signal?: AbortSignal;
     isActive?: () => boolean;
 };
@@ -316,6 +320,7 @@ type GenerationRunGuard = {
 type AssistantMessageDraft = Omit<ChatMessage, "id" | "createdAt" | "status"> & { status?: ChatMessage["status"] };
 
 type ManagedGenerationOptions = {
+    retryMessageId?: string;
     history: ChatMessage[];
     errorPrefix?: string;
     onDecline?: () => void | Promise<void>;
@@ -461,6 +466,8 @@ function shouldShowTimestamp(currentMsg: string, prevMsg: string | null): boolea
 }
 
 type ChatRoomProps = {
+    diagnosticTarget?: DiagnosticMessageTarget;
+    onDiagnosticTargetHandled?: () => void;
     session: ChatSession;
     onBack: () => void;
     /** 会话在设置页被删除后回调：由外层卸载本聊天室并回到列表 */
@@ -1084,7 +1091,7 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     );
 }));
 
-export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
+export function ChatRoom({ session, onBack, onDeleted, diagnosticTarget, onDiagnosticTargetHandled }: ChatRoomProps) {
     const [liveCSS, setLiveCSS] = useState(session.customCSS || "");
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [transientMessages, setTransientMessages] = useState<ChatMessage[]>([]);
@@ -1095,6 +1102,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     });
     const [isGenerating, setIsGenerating] = useState(false);
     const [offlineMode, setOfflineMode] = useState(false);
+    const [diagnosticView, setDiagnosticView] = useState<{ sessionId: string; mode: "online" | "offline"; messageId?: string } | null>(null);
     const [theaterMode, setTheaterMode] = useState(() => kvGet(CHAT_THEATER_MODE_PREFIX + session.id) === "1");
     const [offlineTurns, setOfflineTurns] = useState<ChatOfflineTurn[]>([]);
     const offlineObStatuses = useOfflineObStatuses(session.id);
@@ -1149,7 +1157,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const [chatToast, setChatToast] = useState<string | null>(null);
     const chatToastTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
     // 自动生图失败：弹一次弹窗提示，关掉即消失（同一轮里多张失败只提示第一条）
-    const [imageGenerationFailure, setImageGenerationFailure] = useState<string | null>(null);
+    const [imageGenerationFailure, setImageGenerationFailure] = useState<{ reason: string; messageId: string } | null>(null);
     const [cloudDeletePending, setCloudDeletePending] = useState<{ count: number } | null>(null);
     const [showPlusMenu, setShowPlusMenu] = useState(false);
     const [customPlusActions, setCustomPlusActions] = useState<RegisteredCustomAppChatPlusAction[]>(() => loadCustomAppChatPlusActions());
@@ -2852,12 +2860,12 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         guard?: GenerationRunGuard,
     ): Promise<ChatMessage | null> => {
         if (!isPendingChatGeneratedImageMessage(message)) return Promise.resolve(null);
-        return generateAndApplyChatGeneratedImage(message, characterId || session.contactId, { signal: guard?.signal })
+        return generateAndApplyChatGeneratedImage(message, characterId || session.contactId, { signal: guard?.signal, roundId: guard?.trace?.id })
             .catch(error => {
                 if (!isAbortLikeError(error)) {
                     console.warn("[ImageGeneration] Failed to generate chat image:", error);
                     const reason = error instanceof Error ? error.message : String(error);
-                    setImageGenerationFailure(prev => prev ?? reason);
+                    setImageGenerationFailure(prev => prev ?? { reason, messageId: message.id });
                 }
                 return null;
             });
@@ -2907,6 +2915,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             responseBatchId?: string;
             rawResponseText?: string;
             reasoningText?: string;
+            trace?: ChatDiagnosticTrace;
             /** 流式生成场景：用户已看过内容逐段长出，落库立即放出、跳过模拟打字节奏 */
             instantReveal?: boolean;
         } & GenerationRunGuard,
@@ -3076,6 +3085,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const publishVisibleMessage = (entry: { draft: AssistantMessageDraft; afterPublish?: (message: ChatMessage) => void }): ChatMessage => {
             throwIfGenerationStopped(options);
             const msg = pushChatMessage(entry.draft);
+            options?.trace?.linkOutput(msg.id);
             setMessages(prev => [...prev, msg]);
             dispatchVisibleNotice(msg);
             const body = getNoticeBody(msg);
@@ -3144,7 +3154,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         });
     };
 
-    const persistToolNotice = (content?: string) => {
+    const persistToolNotice = (content?: string, trace?: ChatDiagnosticTrace) => {
         if (!content) return;
         const msg = pushChatMessage({
             sessionId: session.id,
@@ -3152,6 +3162,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             content,
             mediaType: "tool_notice",
         });
+        trace?.linkOutput(msg.id);
         setMessages(prev => [...prev, msg]);
     };
 
@@ -3182,7 +3193,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         setTransientMessages(prev => prev.filter(msg => msg.id !== msgId));
     };
 
-    const handleToolExecution = (results: ToolResult[], guard?: GenerationRunGuard, toolExecutionId?: string) => {
+    const handleToolExecution = (results: ToolResult[], guard?: GenerationRunGuard, toolExecutionId?: string, trace?: ChatDiagnosticTrace) => {
         throwIfGenerationStopped(guard);
         const pending = results.find(result => result.pendingApproval && result.pendingRequest);
         if (pending?.pendingRequest) {
@@ -3210,6 +3221,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         senderName: result.actorName,
                     } : {}),
                 });
+                trace?.linkOutput(msg.id, result);
                 setMessages(prev => [...prev, msg]);
             }
         }
@@ -3303,6 +3315,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
 
     const runManagedGeneration = async ({
         history,
+        retryMessageId,
         errorPrefix = "发送失败",
         onDecline,
     }: ManagedGenerationOptions) => {
@@ -3318,6 +3331,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const generationRunId = generationRun.runId;
         const isCurrentGeneration = () => isGenerationRunActive(session.id, generationRunId);
         const generationGuard: GenerationRunGuard = { signal: generationRun.controller.signal, isActive: isCurrentGeneration };
+        let trace: ChatDiagnosticTrace | undefined;
+        let diagnosticFailed = false;
         let shouldRunDeclineReply = false;
 
         isGeneratingRef.current = true;
@@ -3370,6 +3385,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 await processGroupParts(results, setMessages, generationGuard, roundReasoning, { instantReveal: isSessionStreamingEnabled(session, true) });
             } else {
                 let capturedReasoning: string | undefined;
+                trace = startChatDiagnostic(generationRunId, session.id, "online", onlineInputs(history), retryMessageId);
+                generationGuard.trace = trace;
                 const historyJob: import("@/lib/history-window").WindowJob = {};
                 const cr = await generateChatCompletion(
                     session,
@@ -3377,6 +3394,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     {
                         appTags: theaterMode ? ["chat"] : ["chat", "text"],
                         historyJob,
+                        trace,
                         signal: generationRun.controller.signal,
                     },
                     {
@@ -3403,7 +3421,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     },
                 );
                 if (!isCurrentGeneration()) return;
-                const result = await splitAndSaveAIMessages(flattenCompletionResult(cr), { ...generationGuard, reasoningText: capturedReasoning, instantReveal: isSessionStreamingEnabled(session, true) });
+                const result = await splitAndSaveAIMessages(flattenCompletionResult(cr), { ...generationGuard, trace, reasoningText: capturedReasoning, instantReveal: isSessionStreamingEnabled(session, true) });
                 if(isCurrentGeneration()) historyJob.saved?.();
                 if (!isCurrentGeneration()) return;
                 scheduleFollowUp(session.id, 0, result.stateValues);
@@ -3411,14 +3429,17 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 shouldRunDeclineReply = Boolean(result.hasDecline);
             }
         } catch (error: any) {
+            diagnosticFailed = true;
             if (!isCurrentGeneration() || isAbortLikeError(error)) return;
             const errorMsg = pushChatMessage({
                 sessionId: session.id,
                 role: "system",
                 content: `⚠️ ${errorPrefix}: ${error?.message || String(error)}`,
             });
+            trace?.linkOutput(errorMsg.id);
             setMessages(prev => [...prev, errorMsg]);
         } finally {
+            trace?.finish(generationRun.controller.signal.aborted || !isCurrentGeneration() ? "cancelled" : diagnosticFailed ? "failed" : "complete");
             if (finishGenerationRun(session.id, generationRunId)) {
                 isGeneratingRef.current = false;
                 setIsGenerating(false);
@@ -3667,6 +3688,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const generationRunId = generationRun.runId;
         const isCurrentGeneration = () => isGenerationRunActive(session.id, generationRunId);
         const generationGuard: GenerationRunGuard = { signal: generationRun.controller.signal, isActive: isCurrentGeneration };
+        let trace: ChatDiagnosticTrace | undefined;
+        let diagnosticFailed = false;
         let shouldRunDeclineReply = false;
         isGeneratingRef.current = true;
         setIsGenerating(true);
@@ -3853,10 +3876,13 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 // 每轮 LLM 调用的思维链，onReasoning 先于该轮 onTextPart 触发
                 let pendingReasoning: string | undefined;
 
+                trace = startChatDiagnostic(generationRunId, session.id, "online", onlineInputs(latestMessages));
+                generationGuard.trace = trace;
                 const historyJob: import("@/lib/history-window").WindowJob = {};
                 const result = await generateChatCompletion(session, latestMessages, {
                     appTags: theaterMode ? ["chat"] : ["chat", "text"],
                     historyJob,
+                    trace,
                     signal: generationRun.controller.signal,
                 }, {
                     onReasoning: (t) => { pendingReasoning = t; },
@@ -3884,12 +3910,12 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         if (text.trim()) {
                             const reasoningText = pendingReasoning;
                             pendingReasoning = undefined;
-                            lastSendResult = await splitAndSaveAIMessages(text, { ...options, ...generationGuard, reasoningText, instantReveal: isSessionStreamingEnabled(session, true) });
+                            lastSendResult = await splitAndSaveAIMessages(text, { ...options, ...generationGuard, trace, reasoningText, instantReveal: isSessionStreamingEnabled(session, true) });
                         }
                     },
                     onToolNotice: (notice) => {
                         if (!isCurrentGeneration()) return;
-                        persistToolNotice(notice);
+                        persistToolNotice(notice, trace);
                     },
                     onToolResult: (content, options) => {
                         if (!isCurrentGeneration()) return;
@@ -3908,7 +3934,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         // bubbles. The native tool-call metadata then rides on a separate
                         // empty carrier message — mirroring the group-chat path above.
                         if (content.trim()) {
-                            await splitAndSaveAIMessages(content, { ...generationGuard, reasoningText: reasoning, instantReveal: isSessionStreamingEnabled(session, true) });
+                            await splitAndSaveAIMessages(content, { ...generationGuard, trace, reasoningText: reasoning, instantReveal: isSessionStreamingEnabled(session, true) });
                         }
                         if (!isCurrentGeneration()) return;
                         const carrier = pushChatMessage({
@@ -3938,7 +3964,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     },
                     onToolExecution: (results, _historyContent, options) => {
                         if (!isCurrentGeneration()) return;
-                        handleToolExecution(results, generationGuard, options?.toolExecutionId);
+                        handleToolExecution(results, generationGuard, options?.toolExecutionId, trace);
                     },
                 });
                 if (!isCurrentGeneration()) return;
@@ -3958,14 +3984,17 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 }
             }
         } catch (error: any) {
+            diagnosticFailed = true;
             if (!isCurrentGeneration() || isAbortLikeError(error)) return;
             const errorMsg = pushChatMessage({
                 sessionId: session.id,
                 role: "system",
                 content: `⚠️ 发送失败: ${error?.message || String(error)}`
             });
+            trace?.linkOutput(errorMsg.id);
             setMessages(prev => [...prev, errorMsg]);
         } finally {
+            trace?.finish(generationRun.controller.signal.aborted || !isCurrentGeneration() ? "cancelled" : diagnosticFailed ? "failed" : "complete");
             if (finishGenerationRun(session.id, generationRunId)) {
                 isGeneratingRef.current = false;
                 setIsGenerating(false);
@@ -4273,6 +4302,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const offlineRun = createOfflineGenerationRun(session.id);
         const offlineRunId = offlineRun.runId;
         const isCurrentOfflineRun = () => isOfflineGenerationRunActive(session.id, offlineRunId);
+        const trace = session.isGroup ? undefined : startChatDiagnostic(offlineRunId, session.id, "offline", []);
+        let diagnosticFailed = false;
 
         void (async () => {
             try {
@@ -4304,6 +4335,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     ? await generateGroupOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta })
                     : await generateOfflineChatCompletion(session, history, {
                         historyJob,
+                        trace,
                         signal: offlineRun.controller.signal,
                         onStreamDelta: onOfflineDelta,
                         onToolNotice: (text) => {
@@ -4325,13 +4357,16 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     thinkingText: result.thinking,
                     thinkingTag: result.thinkingTag,
                 });
+                trace?.linkOutput(saved.id);
                 historyJob.saved?.();
                 setOfflineTurns(prev => [...prev, saved]);
             } catch (error: any) {
+                diagnosticFailed = true;
                 if (!isCurrentOfflineRun() || isAbortLikeError(error)) return;
                 offlineTextInputRef.current?.setText(currentText);
-                showChatToast(`线下生成失败: ${error?.message || String(error)}`, 3000);
+                showChatToast(formatOfflineReplyFailure(error), 3000);
             } finally {
+                trace?.finish(offlineRun.controller.signal.aborted || !isCurrentOfflineRun() ? "cancelled" : diagnosticFailed ? "failed" : "complete");
                 if (!finishOfflineGenerationRun(session.id, offlineRunId)) return;
                 setPendingOfflineUserText("");
                 offlineGenerationInputRef.current = "";
@@ -4434,6 +4469,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const offlineRun = createOfflineGenerationRun(session.id);
         const offlineRunId = offlineRun.runId;
         const isCurrentOfflineRun = () => isOfflineGenerationRunActive(session.id, offlineRunId);
+        const trace = session.isGroup ? undefined : startChatDiagnostic(offlineRunId, session.id, "offline", [], turnId);
+        let diagnosticFailed = false;
 
         try {
             const historyJob: import("@/lib/history-window").WindowJob = {};
@@ -4464,6 +4501,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 ? await generateGroupOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta })
                 : await generateOfflineChatCompletion(session, history, {
                     historyJob,
+                    trace,
                     signal: offlineRun.controller.signal,
                     onStreamDelta: onOfflineDelta,
                     onToolNotice: (text) => {
@@ -4485,13 +4523,16 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 thinkingText: result.thinking,
                 thinkingTag: result.thinkingTag,
             });
+            trace?.linkOutput(saved.id);
             historyJob.saved?.();
             setOfflineTurns([...baseTurns, saved]);
         } catch (error: any) {
+            diagnosticFailed = true;
             if (!isCurrentOfflineRun() || isAbortLikeError(error)) return;
             offlineTextInputRef.current?.setText(retryInput);
-            showChatToast(`线下重试失败: ${error?.message || String(error)}`, 3000);
+            showChatToast(formatOfflineReplyFailure(error, true), 3000);
         } finally {
+            trace?.finish(offlineRun.controller.signal.aborted || !isCurrentOfflineRun() ? "cancelled" : diagnosticFailed ? "failed" : "complete");
             if (!finishOfflineGenerationRun(session.id, offlineRunId)) return;
             setPendingOfflineUserText("");
             offlineGenerationInputRef.current = "";
@@ -4518,6 +4559,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         await runManagedGeneration({
             history: contextMessages,
             errorPrefix: "重试失败",
+            retryMessageId: msgId,
             onDecline: triggerReply,
         });
     };
@@ -5016,6 +5058,11 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         if (!previous) return previous;
         const next = new Set(previous); if (next.has(key)) next.delete(key); else next.add(key); return next;
     });
+    const openDiagnostics = (mode: "online" | "offline", messageId?: string) => {
+        closeContextMenu();
+        setDiagnosticView({ sessionId: session.id, mode, messageId });
+    };
+
     const renderOfflineContextMenu = (turn: ChatOfflineTurn, role: OfflineActionTarget["role"]) => {
         const menu = (
             <div
@@ -5028,6 +5075,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 <div className="flex">
                     <button onClick={() => { copyTextToClipboard(getOfflineCopyText(turn, role)); setActiveOfflineTarget(null); }} className="ctx-menu-btn">复制</button>
                     <button onClick={() => handleOfflineEditStart(turn, role)} className="ctx-menu-btn">编辑</button>
+                    {!session.isGroup && <button onClick={() => openDiagnostics("offline", turn.id)} className="ctx-menu-btn">本轮诊断</button>}
                     <button onClick={() => void handleOfflineRetryFrom(turn.id)} className="ctx-menu-btn ctx-menu-btn-danger">重试以下</button>
                 </div>
                 <div className="flex">
@@ -5057,6 +5105,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 className="ctx-menu chat-floating-ctx-menu flex flex-col items-center gap-[6px] py-[4px] px-0"
                 data-role={m.role}>
                 <div className="flex">
+                    {!session.isGroup && <button onClick={() => openDiagnostics("online", storedMessageId)} className="ctx-menu-btn">本轮诊断</button>}
                     <button onClick={() => {
                         const text = m.content;
                         const fallbackCopy = () => {
@@ -5131,6 +5180,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 style={getContextMenuInitialStyle()}
                 className="ctx-menu chat-floating-ctx-menu flex py-[6px] px-0"
             >
+                {!session.isGroup && favoriteMessage && <button type="button" className="ctx-menu-btn"
+                    onClick={() => openDiagnostics("online", getStoredActionMessageId(favoriteMessage))}>本轮诊断</button>}
                 {favoriteMessage && <button className="ctx-menu-btn" onClick={() => void saveFavorite([favoriteSnapshot(favoriteMessage)], "online")}>收藏</button>}
                 {onMultiSelect && (
                     <button
@@ -5198,6 +5249,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 style={getContextMenuInitialStyle()}
                 className="ctx-menu chat-floating-ctx-menu flex py-[6px] px-0"
             >
+                {!session.isGroup && <button onClick={() => openDiagnostics("online", storedMessageId)} className="ctx-menu-btn">本轮诊断</button>}
                 <button
                     onClick={() => {
                         const text = msg.mediaType === "memory_write_request"
@@ -5531,6 +5583,30 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         setMessages(nextMessages);
     }, [session.id, stopLoadMoreAnchorTracking]);
 
+    const jumpToDiagnosticTarget = useCallback(({ mode, messageId }: DiagnosticMessageTarget) => {
+        if (mode === "online") {
+            setOfflineMode(false);
+            kvSet(CHAT_OFFLINE_MODE_PREFIX + session.id, "0");
+            jumpToStoredMessage(messageId);
+            return;
+        }
+        const turns = loadChatOfflineTurns(session.id);
+        const index = turns.findIndex(turn => turn.id === messageId);
+        if (index < 0) return;
+        setOfflineTurns(turns);
+        setOfflineVisibleCount(Math.max(OFFLINE_LOAD_MORE_COUNT, turns.length - index));
+        setOfflineMode(true);
+        kvSet(CHAT_OFFLINE_MODE_PREFIX + session.id, "1");
+        offlineSearchQueryRef.current = "";
+        setOfflineSearchTarget(messageId);
+    }, [jumpToStoredMessage, session.id]);
+
+    useEffect(() => {
+        if (diagnosticTarget?.sessionId !== session.id) return;
+        jumpToDiagnosticTarget(diagnosticTarget);
+        onDiagnosticTargetHandled?.();
+    }, [diagnosticTarget, jumpToDiagnosticTarget, onDiagnosticTargetHandled, session.id]);
+
     // Shared handler: reload messages + re-trigger scroll-to-bottom after call ends
     const returnFromCall = (hide: () => void) => {
         hide();
@@ -5615,6 +5691,23 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     </span>
                 </div>
             </header>
+            {diagnosticView?.sessionId === session.id && <ChatDiagnosticsDialog
+                {...diagnosticView}
+                onClose={() => setDiagnosticView(null)}
+                onJumpToSession={() => setDiagnosticView(null)}
+                exists={({ mode, messageId }) => mode === "offline"
+                    ? offlineTurns.some(turn => turn.id === messageId)
+                    : loadChatMessages(session.id).some(message => message.id === messageId && message.role !== "tool")}
+                onJump={(target) => {
+                    setDiagnosticView(null);
+                    jumpToDiagnosticTarget(target);
+                }}
+                imageExists={({ objectId }) => loadChatMessages(session.id).some(message => message.id === objectId)}
+                onImageJump={({ objectId }) => {
+                    setDiagnosticView(null);
+                    jumpToDiagnosticTarget({ sessionId: session.id, mode: "online", messageId: objectId });
+                }}
+            />}
             <ChatPluginSlot
                 name="chat.header"
                 slotProps={{ sessionId: session.id, isGroup: !!session.isGroup }}
@@ -6213,6 +6306,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                             {activeMessageId === msg.id && renderBubbleContextMenu(msg)}
 
                                             <MessageBubble
+                                                onShowImageDiagnostics={id => openDiagnostics("online", id)}
                                                 msg={renderMsg}
                                                 displayContent={msg.displayProjected ? undefined : bubbleDisplayContent}
                                                 charName={character?.name}
@@ -6952,8 +7046,12 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
 
             {imageGenerationFailure && (
                 <GeneratedImageErrorDialog
-                    message={imageGenerationFailure}
+                    message={imageGenerationFailure.reason}
                     onClose={() => setImageGenerationFailure(null)}
+                    onOpenDiagnostics={() => {
+                        setImageGenerationFailure(null);
+                        openDiagnostics("online", imageGenerationFailure.messageId);
+                    }}
                 />
             )}
 

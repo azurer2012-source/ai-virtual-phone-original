@@ -172,6 +172,143 @@
   display: none;
 }
 
+.chat-diagnostics-overlay {
+  --diagnostics-gap: clamp(8px, 4%, 20px);
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding:
+    calc(var(--diagnostics-gap) + var(--diagnostics-clip-top, 0px))
+    calc(var(--diagnostics-gap) + var(--diagnostics-clip-right, 0px))
+    calc(var(--diagnostics-gap) + var(--diagnostics-clip-bottom, 0px))
+    calc(var(--diagnostics-gap) + var(--diagnostics-clip-left, 0px));
+  overflow: hidden;
+  background: var(--c-overlay, rgb(0 0 0 / 35%));
+}
+
+.chat-diagnostics-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 36rem);
+  min-width: 0;
+  max-height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--c-border, #ddd);
+  border-radius: 14px;
+  background: var(--c-panel, #fff);
+  color: var(--c-text-title, #242a32);
+  overflow-wrap: anywhere;
+}
+
+.chat-diagnostics-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--c-border, #ddd);
+}
+
+.chat-diagnostics-body {
+  font-size: calc(13px * var(--app-text-scale, 1));
+  line-height: 1.6;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+}
+
+.chat-list-switcher {
+  container-type: inline-size;
+  flex-shrink: 0;
+}
+@container (max-width: 360px) {
+  .chat-list-switcher .chat-list-tab { padding-inline: clamp(6px, 3cqw, 12px); }
+  .chat-list-switcher .chat-list-tabs { gap: 6px; }
+}
+
+.chat-diagnostics-page > .page-body { overflow: hidden; }
+.chat-diagnostics-inline {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-diagnostics-inline .chat-diagnostics-body {
+  flex: 1;
+  padding: 0 16px 16px;
+}
+.chat-diagnostics-body .chat-diagnostics-section {
+  opacity: 1;
+  animation: none;
+  margin-bottom: 10px;
+}
+.chat-diagnostics-section-toggle .menu-icon {
+  color: var(--c-action-blue);
+  background: var(--c-input);
+}
+.chat-diagnostics-section-toggle .menu-label { font-weight: 600; }
+.chat-diagnostics-section-toggle .menu-right { margin-left: 0; }
+.chat-diagnostics-section-toggle[aria-expanded="false"]::after { display: none; }
+
+.chat-diagnostic-meta {
+  color: color-mix(in srgb, var(--c-text-title) 72%, var(--c-panel));
+}
+.chat-diagnostics-section-count {
+  flex-shrink: 0;
+  margin-inline-start: auto;
+  color: var(--c-text, #424953);
+  font-size: 0.85em;
+  font-weight: 400;
+}
+
+.chat-diagnostics-failure-badge {
+  align-self: center;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 1.1em;
+  height: 1.1em;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  color: var(--c-icon, #686e76);
+  font-size: 0.85em;
+  line-height: 1;
+}
+
+.chat-diagnostics-section-content {
+  padding: 8px 16px 14px 26px;
+  font-size: calc(12px * var(--app-text-scale, 1));
+}
+
+.chat-diagnostics-body details > :not(summary) {
+  margin-inline-start: 12px;
+}
+
+.chat-diagnostics-body details > summary {
+  cursor: pointer;
+  padding-inline-start: 12px;
+  text-indent: -12px;
+}
+
+.chat-diagnostics-body summary > .block {
+  text-indent: 0;
+}
+
+.chat-diagnostics-entry {
+  padding: 6px 0;
+}
+
+.chat-diagnostics-entry + .chat-diagnostics-entry {
+  border-top: 1px solid var(--c-border, #ddd);
+}
+
+
 .chat-list-tab {
   -webkit-appearance: none;
   appearance: none;

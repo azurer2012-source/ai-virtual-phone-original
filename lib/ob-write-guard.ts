@@ -2,7 +2,14 @@ import type { ToolResult } from "./tool-executor";
 
 type Args = Record<string, unknown>;
 type Write = { serverId: string; characterId?: string; name: string; args: Args };
-type Retry = Write & { id: string; due: number };
+export type ObRetrySource = { roundId: string; stepId: string };
+type Retry = Write & { id: string; due: number; source?: ObRetrySource };
+export type ObRetryState = "waiting" | "unknown" | "blocked" | "complete" | "failed" | "unavailable";
+export type ObRetryTask = { id: string; due: number; source?: ObRetrySource; state: ObRetryState; finishedAt?: number; http?: number; obCode?: string; reason?: "initialization" | "interrupted" };
+const task = ({ id, due, source }: Retry, state: ObRetryState): ObRetryTask => ({
+    id, due, state, source: source && { roundId: source.roundId, stepId: source.stepId },
+});
+export const pendingObTasks = () => pending().map(row => task(row, "waiting"));
 type Recent = Write & { at: number };
 type Review = { at: number; characterId?: string; name: string; text: string; reason: string };
 const queueKey = "float-ob-write-retries-v1";
@@ -127,22 +134,29 @@ async function locked<T>(fn: () => Promise<T>): Promise<T> {
     return result;
 }
 // Called only inside the same lock as the pre-flight check and the MCP call.
-export function enqueueObRetry(row: Write) {
+export function enqueueObRetry(row: Write, source?: ObRetrySource, report?: (id: string, existing: boolean) => void) {
     const rows = pending();
-    if (rows.some(r => sameObWrite(row, r))) return true;
-    return save(queueKey, [...rows, { ...row, id: crypto.randomUUID(), due: Date.now() + OB_RETRY_MINUTES * minute }]);
+    const existing = rows.find(r => sameObWrite(row, r));
+    const retry = existing ?? { ...row, source, id: crypto.randomUUID(), due: Date.now() + OB_RETRY_MINUTES * minute };
+    if (!existing && !save(queueKey, [...rows, retry])) return false;
+    try { report?.(retry.id, !!existing); } catch { /* Diagnostics are optional. */ }
+    return true;
 }
-export function guardObWrite(row: Write, send: () => Promise<ToolResult>) {
+export function guardObWrite(row: Write, send: () => Promise<ToolResult>, onBlock?: (pendingId?: string) => void) {
     return locked(async () => {
-        if (alreadyDone(row)) return blocked(row, "近期已有相似的成功操作");
-        if (protectedWrite(row) && pending().some(r => sameObWrite(row, r)))
-            return blocked(row, "相似操作已在等待自动重试");
+        const done = alreadyDone(row);
+        const existing = !done && protectedWrite(row) ? pending().find(r => sameObWrite(row, r)) : undefined;
+        if (done || existing) {
+            try { onBlock?.(existing?.id); } catch { /* Diagnostics are optional. */ }
+            return blocked(row, done ? "近期已有相似的成功操作" : "相似操作已在等待自动重试");
+        }
         const result = await send();
         remember(row, result);
         return result;
     });
 }
-export async function retryObWrites(send: (row: Retry) => Promise<ToolResult | null>) {
+export async function retryObWrites(send: (row: Retry, evidence: { mcpError: (status: number) => void; initFailed: () => void }) => Promise<ToolResult | null>, report?: (task: ObRetryTask) => void,
+    confirmedFailure?: (result: ToolResult) => boolean) {
     if (!pending().some(r => r.due <= Date.now())) return;
     await locked(async () => {
         for (const { id } of pending()) {
@@ -151,9 +165,28 @@ export async function retryObWrites(send: (row: Retry) => Promise<ToolResult | n
             if (!row || row.due > Date.now()) continue;
             // Claim before sending. A timed out write must never be replayed.
             if (!save(queueKey, rows.filter(r => r.id !== id))) break;
-            const result = alreadyDone(row) ? blocked(row, "近期已有相似的成功操作") : await send(row).catch(() => null);
+            const evidence: Pick<ObRetryTask, "http" | "obCode" | "reason" | "finishedAt"> = {};
+            const update = (state: ObRetryState) => {
+                try { report?.({ ...task(row, state), ...evidence }); } catch { /* Never replay a claimed write. */ }
+            };
+            update("unknown");
+            const duplicate = alreadyDone(row);
+            let interrupted = false;
+            const result = duplicate ? blocked(row, "近期已有相似的成功操作") : await send(row, {
+                mcpError(status) { if (Number.isInteger(status) && status >= 400 && status <= 599) evidence.http = status; },
+                initFailed() { evidence.reason = "initialization"; },
+            }).catch(() => {
+                evidence.reason = "interrupted";
+                interrupted = true;
+                return null;
+            });
             if (result) remember(row, result);
             const ok = result?.success && !/OB-E\d+/.test(result.data || "");
+            const obError = (result?.data || result?.error || "").match(/OB-E\d+/)?.[0];
+            evidence.finishedAt = Date.now();
+            if (obError && obError.length <= 16) evidence.obCode = obError;
+            update(duplicate ? "blocked" : interrupted ? "unknown" : !result ? "unavailable"
+                : obError || confirmedFailure?.(result) ? "failed" : ok ? "complete" : "unknown");
             const detail = ok ? "OB写入重试成功" : result?.userNotice || "OB写入重试未确认，请在OB核对。";
             window.dispatchEvent(new CustomEvent("float-ob-retry-result", { detail }));
         }

@@ -1,3 +1,4 @@
+import { rememberToolResultStep, saveObRetryTask, type DiagnosticStepHandle } from "./chat-diagnostic-trace";
 import { OB_RETRY_MINUTES, guardObWrite, retryObWrites, enqueueObRetry } from "./ob-write-guard";
 import { recordMcpDiagnostic, classifyMcpResponse } from './mcp-diagnostics';
 import { isOmbreToolset } from './memory-tool-loading';
@@ -95,6 +96,8 @@ export type MemoryWriteRequest = {
 };
 
 export type ToolExecutionContext = {
+    diagnosticSteps?: (DiagnosticStepHandle | undefined)[];
+    diagnosticStep?: DiagnosticStepHandle;
     appId?: string;
     sessionId?: string;
     characterId?: string;
@@ -449,7 +452,19 @@ export function parseToolCalls(text: string): { cleanText: string; toolCalls: To
 
 export async function executeToolCalls(toolCalls: ToolCall[], context?: ToolExecutionContext): Promise<ToolResult[]> {
     throwIfAborted(context?.signal);
-    return Promise.all(toolCalls.map(call => executeSingleToolCall(call, context, { depth: 0 })));
+    return Promise.all(toolCalls.map(async (call, index) => {
+        const step = context?.diagnosticSteps?.[index];
+        if (!step) return executeSingleToolCall(call, context, { depth: 0 });
+        try {
+            const result = await executeSingleToolCall(call, { ...context, diagnosticStep: step }, { depth: 0 });
+            rememberToolResultStep(result, step.id);
+            step.finish(result.success ? "complete" : "failed");
+            return result;
+        } catch (error) {
+            step.finish(context?.signal?.aborted ? "cancelled" : "failed");
+            throw error;
+        }
+    }));
 }
 
 type ToolExecutionHint = {
@@ -489,9 +504,11 @@ async function executeSingleToolCall(
     const enabledCompositePackageIds = new Set(compositePackages.filter(pkg => pkg.enabled).map(pkg => pkg.id));
     const mcpServers = loadMcpServers();
     const nameMacroContext = buildToolNameMacroContext(context);
+    const diagnostic = hint.depth === 0 ? context?.diagnosticStep : undefined;
 
     const tryInternal = async () => {
         const internalResult = await executeInternalTool(call, context);
+        if (internalResult) diagnostic?.identifyTool("internal", call.name);
         return internalResult ? normalizeInternalToolResult(internalResult) : null;
     };
 
@@ -502,7 +519,10 @@ async function executeSingleToolCall(
             && toolNameMatches(t.name, call.name, nameMacroContext)
             && (!t.packageId || !restPackageIds.has(t.packageId) || enabledRestPackageIds.has(t.packageId))
         ));
-        if (restTool) return executeRestTool(restTool, call.args, context?.signal);
+        if (restTool) {
+            diagnostic?.identifyTool("rest");
+            return executeRestTool(restTool, call.args, context?.signal);
+        }
         return null;
     };
 
@@ -511,7 +531,8 @@ async function executeSingleToolCall(
             if (!server.enabled || !server.discoveredTools) continue;
             if (hint.serverId && server.id !== hint.serverId) continue;
             if (server.discoveredTools.find(t => t.name === call.name)) {
-                return executeMcpTool(server, call.name, call.args, context?.signal, true, context?.characterId);
+                diagnostic?.identifyTool("mcp");
+                return executeMcpTool(server, call.name, call.args, context?.signal, true, context?.characterId, context?.diagnosticStep);
             }
         }
         return null;
@@ -524,7 +545,10 @@ async function executeSingleToolCall(
             && toolNameMatches(t.name, call.name, nameMacroContext)
             && (!t.packageId || !compositePackageIds.has(t.packageId) || enabledCompositePackageIds.has(t.packageId))
         ));
-        if (compositeTool) return executeCompositeTool(compositeTool, call.args, context, hint.depth);
+        if (compositeTool) {
+            diagnostic?.identifyTool("composite");
+            return executeCompositeTool(compositeTool, call.args, context, hint.depth);
+        }
         return null;
     };
     const tryCustomApp = () => executeCustomAppToolCall(call, context, nameMacroContext);
@@ -552,8 +576,12 @@ async function executeSingleToolCall(
 
     const customAppResult = await tryCustomApp();
     throwIfAborted(context?.signal);
-    if (customAppResult) return customAppResult;
+    if (customAppResult) {
+        diagnostic?.identifyTool("custom_app");
+        return customAppResult;
+    }
 
+    diagnostic?.identifyTool("unknown");
     return { name: call.name, success: false, error: "动作未找到" };
 }
 
@@ -3666,6 +3694,7 @@ async function mcpRequest(
     useSse?: boolean,
     signal?: AbortSignal,
     directFetch?: boolean,
+    diagnostic?: Pick<DiagnosticStepHandle, "id" | "mcpError">,
 ): Promise<{ result?: unknown; error?: { code: number; message: string }; headers: Record<string, string> }> {
     throwIfAborted(signal);
     const headers: Record<string, string> = {
@@ -3701,7 +3730,8 @@ async function mcpRequest(
     }
 
     if (res.status >= 400) {
-        recordMcpDiagnostic({ time: new Date().toISOString(), method, tool: method === 'tools/call' && typeof params?.name === 'string' ? params.name.slice(0, 80) : undefined,
+        diagnostic?.mcpError(res.status);
+        recordMcpDiagnostic({ toolStepId: diagnostic?.id, time: new Date().toISOString(), method, tool: method === 'tools/call' && typeof params?.name === 'string' ? params.name.slice(0, 80) : undefined,
             status: res.status, path: directFetch ? '浏览器直连' : '服务器代理',
             authorizationPresent: Object.keys(headers).some(key => key.toLowerCase() === 'authorization' && !!headers[key]),
             sessionPresent: Object.keys(headers).some(key => key.toLowerCase() === 'mcp-session-id' && !!headers[key]),
@@ -3754,7 +3784,7 @@ function describeMcpUnauthorized(wwwAuthenticate: string | undefined, bodyText: 
         + "请在设置中检查「访问 Token」是否为最新值（这类工具重启后 token 会变化），不必点击授权按钮。";
 }
 
-async function mcpInitialize(server: McpServerConfig, signal?: AbortSignal): Promise<{ success: boolean; error?: string }> {
+async function mcpInitialize(server: McpServerConfig, signal?: AbortSignal, diagnostic?: Pick<DiagnosticStepHandle, "id" | "mcpError">): Promise<{ success: boolean; error?: string }> {
     throwIfAborted(signal);
     // Check in-memory session cache
     const cachedSession = _mcpSessions.get(server.id);
@@ -3779,7 +3809,7 @@ async function mcpInitialize(server: McpServerConfig, signal?: AbortSignal): Pro
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: {},
         clientInfo: MCP_CLIENT_INFO,
-    }, authHeaders, false, useSse, signal, server.directFetch);
+    }, authHeaders, false, useSse, signal, server.directFetch, diagnostic);
 
     // Handle 401 — 按来源分流：应用登录网关 / 真 OAuth 服务器 / Token 失效
     if (initRes.error?.code === 401) {
@@ -3801,7 +3831,7 @@ async function mcpInitialize(server: McpServerConfig, signal?: AbortSignal): Pro
     await mcpRequest(requestUrl, "notifications/initialized", {}, {
         ...authHeaders,
         ...(sessionId ? { "Mcp-Session-Id": sessionId } : {}),
-    }, true, useSse, signal, server.directFetch);
+    }, true, useSse, signal, server.directFetch, diagnostic);
 
     return { success: true };
 }
@@ -4172,18 +4202,19 @@ export async function completePendingMcpOAuthCallback(): Promise<{ completed: bo
 // ── MCP Tool Execution (with handshake) ───────
 
 const obWrites = new Set(['hold', 'grow', 'trace', 'plan', 'letter_write', 'letter_lock_update', 'anchor', 'release']);
+const confirmedObFailures = new WeakSet<ToolResult>();
 
 export function startObWriteRetries() {
     let busy = false;
     const tick = () => {
         if (busy || document.visibilityState !== "visible" || !navigator.locks) return;
         busy = true;
-        void retryObWrites(async row => {
+        void retryObWrites(async (row, evidence) => {
             const server = loadMcpServers().find(item => item.id === row.serverId);
             if (!server?.enabled || !isOmbreToolset(server.discoveredTools || []) || !obWrites.has(row.name) ||
                 !server.discoveredTools?.some(tool => tool.name === row.name)) return null;
-            return sendMcpTool(server, row.name, row.args, AbortSignal.timeout(60000), false, row.characterId);
-        }).catch(() => {}).finally(() => { busy = false });
+            return sendMcpTool(server, row.name, row.args, AbortSignal.timeout(60000), false, row.characterId, { id: row.id, ...evidence });
+        }, saveObRetryTask, result => confirmedObFailures.has(result)).catch(() => {}).finally(() => { busy = false });
     };
     const timer = window.setInterval(tick, 15000);
     window.addEventListener('pageshow', tick);
@@ -4196,13 +4227,32 @@ export function startObWriteRetries() {
     };
 }
 
-export async function executeMcpTool(server: McpServerConfig, toolName: string, args: Record<string, unknown>, signal?: AbortSignal, retryUnsentWrite = false, characterId?: string): Promise<ToolResult> {
-    const send = () => sendMcpTool(server, toolName, args, signal, retryUnsentWrite, characterId);
-    if (!obWrites.has(toolName) || !isOmbreToolset(server.discoveredTools || [])) return send();
-    return guardObWrite({ serverId: server.id, characterId, name: toolName, args }, send);
+export async function executeMcpTool(server: McpServerConfig, toolName: string, args: Record<string, unknown>, signal?: AbortSignal, retryUnsentWrite = false, characterId?: string, diagnostic?: DiagnosticStepHandle): Promise<ToolResult> {
+    const ob = isOmbreToolset(server.discoveredTools || []);
+    const name = obWrites.has(toolName) || ["dream", "search", "breath", "pulse"].includes(toolName) ? toolName : "OB";
+    let decided = false;
+    const decision = (retryId?: string, existing = true) => {
+        decided = true;
+        diagnostic?.recordOb({ name, retryId, state: !retryId ? "blocked" : existing ? "existing" : "queued" });
+    };
+    const send = () => sendMcpTool(server, toolName, args, signal, retryUnsentWrite, characterId, diagnostic, decision);
+    try {
+        const result = ob && obWrites.has(toolName)
+            ? await guardObWrite({ serverId: server.id, characterId, name: toolName, args }, send, decision)
+            : await send();
+        if (ob && !decided) {
+            const failed = confirmedObFailures.has(result) || /OB-E\d+/.test(result.data || result.error || "");
+            diagnostic?.recordOb({ name, state: failed ? "failed" : result.success ? "complete"
+                : obWrites.has(toolName) ? "unknown" : "failed" });
+        }
+        return result;
+    } catch (error) {
+        if (ob && isAbortError(error)) diagnostic?.recordOb({ name, state: "cancelled" });
+        throw error;
+    }
 }
 
-async function sendMcpTool(server: McpServerConfig, toolName: string, args: Record<string, unknown>, signal?: AbortSignal, retryUnsentWrite = false, characterId?: string): Promise<ToolResult> {
+async function sendMcpTool(server: McpServerConfig, toolName: string, args: Record<string, unknown>, signal?: AbortSignal, retryUnsentWrite = false, characterId?: string, diagnostic?: Pick<DiagnosticStepHandle, "id" | "mcpError"> & { roundId?: string; initFailed?: () => void }, onQueue?: (id: string, existing: boolean) => void): Promise<ToolResult> {
     const isOmbre = isOmbreToolset(server.discoveredTools || []);
     const obWrite = obWrites.has(toolName) && isOmbre;
     const isObDream = isOmbre && toolName === 'dream';
@@ -4213,13 +4263,18 @@ async function sendMcpTool(server: McpServerConfig, toolName: string, args: Reco
     try {
         throwIfAborted(signal);
         // Ensure initialized
-        const init = await mcpInitialize(server, signal);
+        const init = await mcpInitialize(server, signal, diagnostic);
         if (!init.success) {
-            if (retryUnsentWrite && obWrite && !args.delete && !args.hard_delete && typeof navigator !== 'undefined' && navigator.locks && enqueueObRetry({ serverId: server.id, name: toolName, args, characterId })) {
+            diagnostic?.initFailed?.();
+            if (retryUnsentWrite && obWrite && !args.delete && !args.hard_delete && typeof navigator !== 'undefined' && navigator.locks && enqueueObRetry(
+                { serverId: server.id, name: toolName, args, characterId },
+                diagnostic?.roundId ? { roundId: diagnostic.roundId, stepId: diagnostic.id } : undefined, onQueue)) {
                 const notice = 'OB写入尚未发出，' + OB_RETRY_MINUTES + '分钟后在Float前台重试一次。请等待，避免重复提交。';
                 return { name: toolName, success: false, error: notice, userNotice: notice };
             }
-            return { name: toolName, success: false, error: init.error || "MCP 初始化失败" };
+            const failure = { name: toolName, success: false, error: init.error || "MCP 初始化失败" };
+            confirmedObFailures.add(failure);
+            return failure;
         }
 
         const useSse = isSseUrl(server.url);
@@ -4227,7 +4282,7 @@ async function sendMcpTool(server: McpServerConfig, toolName: string, args: Reco
         const res = await mcpRequest(requestUrl, "tools/call", {
             name: toolName,
             arguments: args,
-        }, getMcpSessionHeaders(server), false, useSse, signal, server.directFetch);
+        }, getMcpSessionHeaders(server), false, useSse, signal, server.directFetch, diagnostic);
 
         // Invalidate the session for future requests. Replaying a sent write may duplicate it.
         if (res.error?.code === 401 || res.error?.code === 404) {
@@ -4235,14 +4290,14 @@ async function sendMcpTool(server: McpServerConfig, toolName: string, args: Reco
             _mcpSessions.delete(server.id);
             _mcpSseEndpoints.delete(server.id);
             if (obWrite) return { name: toolName, success: false, error: res.error.message };
-            const reinit = await mcpInitialize(server, signal);
+            const reinit = await mcpInitialize(server, signal, diagnostic);
             if (!reinit.success) {
                 return { name: toolName, success: false, error: reinit.error || "MCP 重新初始化失败" };
             }
             const retry = await mcpRequest(server.url, "tools/call", {
                 name: toolName,
                 arguments: args,
-            }, getMcpSessionHeaders(server), false, useSse, signal, server.directFetch);
+            }, getMcpSessionHeaders(server), false, useSse, signal, server.directFetch, diagnostic);
 
             if (retry.error) {
                 return { name: toolName, success: false, error: retry.error.message };
@@ -4255,6 +4310,7 @@ async function sendMcpTool(server: McpServerConfig, toolName: string, args: Reco
         }
 
         const outcome = await extractMcpToolResult(toolName, res.result, signal, isObDream);
+        if (!outcome.success) confirmedObFailures.add(outcome);
         if (obWrite && outcome.success && characterId && !/OB-E\d+/.test(outcome.data || "")) {
             recordObWrite(characterId, server.id, toolName, args, outcome.data || outcome.userNotice);
         }
