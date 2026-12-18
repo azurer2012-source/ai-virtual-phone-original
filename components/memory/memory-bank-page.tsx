@@ -2,7 +2,7 @@
 
 import { HistoryPauseNotice } from "@/components/chat/history-pause-notice";
 import { obReviews } from "@/lib/ob-write-guard";
-import { Component, useState, useEffect, useCallback, type CSSProperties, type ReactNode } from "react";
+import { Component, useState, useEffect, useCallback, useRef, type CSSProperties, type ReactNode } from "react";
 import { Trash2, Zap, Clock, Users, Archive, AlertCircle, Search, Brain, FileText, MoreHorizontal, Plus, Edit3, X, Check, ChevronRight, Filter, type LucideIcon } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { MemoryTimeline } from "./memory-timeline";
@@ -10,7 +10,7 @@ import { Toggle } from "@/components/ui/form";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
 import type { MemoryEntry, MemoryConfig } from "@/lib/memory-types";
-import { DEFAULT_CORE_MEMORY_PROMPT, DEFAULT_SUMMARIZATION_PROMPT } from "@/lib/memory-types";
+import { DEFAULT_CORE_MEMORY_PROMPT, DEFAULT_SUMMARIZATION_PROMPT, DEFAULT_TIME_SUMMARIZATION_PROMPT, activeSummarizationPrompt } from "@/lib/memory-types";
 import {
     loadMemoryConfig,
     saveMemoryConfig,
@@ -21,11 +21,12 @@ import {
     getAllCharacterIdsWithMemories,
     getMemoryCountByType,
     getLastSummarizedTimestamp,
+    getEventCounter,
     getLastCoreSummarizedTimestamp,
 } from "@/lib/memory-storage";
 import { hydrateChatStorage } from "@/lib/chat-storage";
 import { loadNativeTimeline, type NativeTimelineEntry } from "@/lib/short-term-assembler";
-import { runSummarizationPipeline } from "@/lib/memory-summarizer";
+import { inspectTimeSummary, previewOldestSummary, runSummarizationPipeline } from "@/lib/memory-summarizer";
 import { runCoreMemoryPipeline } from "@/lib/core-memory-builder";
 import { resolveAuxiliaryApiConfig, resolveUserIdentity } from "@/lib/settings-storage";
 import { generateEmbedding, resolveEmbeddingModel } from "@/lib/memory-embedding";
@@ -65,10 +66,11 @@ class MemoryDetailBoundary extends Component<{ children?: ReactNode }, { failed:
     }
 }
 
-type SummarizeRange = "auto" | "all" | number;
+type SummarizeRange = "auto" | "all" | "oldest" | number;
 
 const SUMMARIZE_RANGE_OPTIONS: Array<{ value: SummarizeRange; label: string; desc?: string }> = [
     { value: "auto", label: "接着上次总结", desc: "默认方式，从上次进度继续" },
+    { value: "oldest", label: "从最早待处理开始", desc: "先查看本批范围与剩余量；每批新增一条长期记忆" },
     { value: 1, label: "最近 1 天" },
     { value: 3, label: "最近 3 天" },
     { value: 7, label: "最近 7 天" },
@@ -283,6 +285,11 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
     const [savingMemory, setSavingMemory] = useState(false);
     const [summarizeRangeOpen, setSummarizeRangeOpen] = useState(false);
     const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
+    const [oldestPreview, setOldestPreview] = useState<Awaited<ReturnType<typeof previewOldestSummary>> | null>(null);
+    const [needsOldest, setNeedsOldest] = useState(false);
+    const [summaryStatus, setSummaryStatus] = useState("读取整理进度中…");
+    const detailCharacterRef = useRef(selectedCharId);
+    detailCharacterRef.current = selectedCharId;
 
     const disabledSourceCount = MEMORY_SOURCE_OPTIONS
         .filter(source => (config.shortTermAllowedSources ?? {})[source.key] === false).length;
@@ -350,10 +357,20 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
         setLoading(true);
         try {
             await hydrateChatStorage();
+            const state = await inspectTimeSummary(charId);
+            if (detailCharacterRef.current !== charId) return;
+            const currentConfig = loadMemoryConfig();
+            setNeedsOldest(!!state.progress.automaticHold || state.progress.attempt?.id === "input-limit" || (state.entries.length > 0 && state.entries.length < 4));
+            const reason = !currentConfig.autoSummarizeEnabled ? "自动总结已关闭，仍可手动接续" : state.progress.attempt || state.progress.automaticHold || currentConfig.summarizationMode === "time" ? state.reason : `按事件整理：当前计数 ${getEventCounter(charId)} / ${currentConfig.summarizationEventInterval}`;
+            setSummaryStatus([state.progress.completedAt ? "上次成功：" + new Date(state.progress.completedAt).toLocaleString() : "尚无接续总结完成时间", reason, !currentConfig.autoSummarizeEnabled && (state.progress.attempt || state.progress.automaticHold) ? state.reason : undefined, state.entries.length ? `待处理 ${state.entries.length} 条（${new Date(state.entries[0].timestamp).toLocaleDateString()} 至 ${new Date(state.entries.at(-1)!.timestamp).toLocaleDateString()}）` : "", state.progress.attempt ? undefined : state.progress.status].filter(Boolean).join("；"));
+        } catch { if (detailCharacterRef.current === charId) setSummaryStatus("记忆进度读取失败，请稍后重试"); }
+        try {
+            await hydrateChatStorage();
             const [core, lt] = await Promise.all([
                 loadMemoryEntriesByType(charId, "core"),
                 loadMemoryEntriesByType(charId, "long_term"),
             ]);
+            if (detailCharacterRef.current !== charId) return;
             setCoreEntries(core);
             setLongTermEntries(lt);
         } catch {
@@ -382,6 +399,20 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
             setExpandedId(null);
             loadDetailData(selectedCharId);
         }
+    }, [view, selectedCharId, loadDetailData]);
+
+    useEffect(() => {
+        if (!selectedCharId || (view !== "detail" && view !== "settings")) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const refresh = (event: Event) => {
+            const id = (event as CustomEvent).detail?.characterId;
+            if (id && id !== selectedCharId) return;
+            clearTimeout(timer);
+            timer = setTimeout(() => { void loadDetailData(selectedCharId); }, 300);
+        };
+        window.addEventListener("memory-summary-wake", refresh);
+        window.addEventListener("memory-summary-config-changed", refresh);
+        return () => { clearTimeout(timer); window.removeEventListener("memory-summary-wake", refresh); window.removeEventListener("memory-summary-config-changed", refresh); };
     }, [view, selectedCharId, loadDetailData]);
 
     // Reset editing prompt when leaving settings
@@ -416,7 +447,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
         onNotice?.(msg);
     };
 
-    const handleManualSummarize = async (range: SummarizeRange = "auto") => {
+    const handleManualSummarize = async (range: SummarizeRange = "auto", expectedOldestIds?: string[]) => {
         if (!selectedCharId || summarizing) return;
         setSummarizeRangeOpen(false);
         setSummarizing(true);
@@ -424,29 +455,18 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
             const sinceTimestamp = typeof range === "number"
                 ? new Date(Date.now() - range * 86400000).toISOString()
                 : undefined;
-            const afterTimestamp = range === "all"
-                ? undefined
-                : sinceTimestamp ?? getLastSummarizedTimestamp(selectedCharId) ?? undefined;
-            const timelineCount = loadNativeTimeline(
-                selectedCharId,
-                afterTimestamp ? { afterTimestamp } : undefined,
-            ).length;
-            if (timelineCount < 4) {
-                showNotice("所选范围内事件不足 4 条");
-                return;
-            }
-
             const result = await runSummarizationPipeline(
                 selectedCharId,
                 selectedChar?.name ?? "",
-                range === "all" ? { force: true } : sinceTimestamp ? { sinceTimestamp } : undefined,
+                range === "oldest" ? { oldestFirst: true, expectedOldestIds } : range === "all" ? { force: true } : sinceTimestamp ? { sinceTimestamp } : undefined,
             );
             if (result.success) {
-                showNotice("总结完成");
+                showNotice(result.alreadySaved ? "相同范围已保存，未重复调用" : result.remaining ? `本批已保存，剩余 ${result.remaining} 条，请继续手动接续` : "总结完成");
                 loadDetailData(selectedCharId);
                 loadCharacterList();
             } else {
                 showNotice(result.error || "总结失败");
+                if (detailCharacterRef.current === selectedCharId) void loadDetailData(selectedCharId);
             }
         } catch (err) {
             console.error("[MemoryBank] Manual summarize failed:", err);
@@ -514,15 +534,16 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
     // ── Prompt editing ──
     const handleSavePrompt = () => {
         if (editingPrompt === null) return;
-        const next = { ...config, summarizationPrompt: editingPrompt };
+        const next = { ...config, [config.summarizationMode === "time" ? "timeSummarizationPrompt" : "summarizationPrompt"]: editingPrompt };
         setConfig(next);
         saveMemoryConfig(next);
         showNotice("提示词已保存");
     };
 
     const handleResetPrompt = () => {
-        setEditingPrompt(DEFAULT_SUMMARIZATION_PROMPT);
-        const next = { ...config, summarizationPrompt: DEFAULT_SUMMARIZATION_PROMPT };
+        const template = config.summarizationMode === "time" ? DEFAULT_TIME_SUMMARIZATION_PROMPT : DEFAULT_SUMMARIZATION_PROMPT;
+        setEditingPrompt(template);
+        const next = { ...config, [config.summarizationMode === "time" ? "timeSummarizationPrompt" : "summarizationPrompt"]: template };
         setConfig(next);
         saveMemoryConfig(next);
         showNotice("已恢复默认提示词");
@@ -744,12 +765,35 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
     };
 
 
+    const prepareOldest = async () => {
+        if (!selectedCharId || summarizing) return;
+        setSummarizeRangeOpen(false);
+        try {
+            const preview = await previewOldestSummary(selectedCharId, selectedChar?.name || "");
+            if (detailCharacterRef.current !== selectedCharId) return;
+            if (preview.error || !preview.count) { showNotice(preview.error || "没有待整理的新材料"); return; }
+            setOldestPreview(preview);
+        } catch { showNotice("读取本批范围失败，未发起总结"); }
+    };
+    const oldestConfirmation = oldestPreview && <ConfirmDialog
+        title="从最早待处理开始"
+        message={"本批 " + oldestPreview.count + " 条，覆盖 " + new Date(oldestPreview.earliest!).toLocaleString() + " 至 " + new Date(oldestPreview.latest!).toLocaleString() + "；保存后剩余 " + oldestPreview.remaining + " 条。本次执行一次总结并新增一条长期记忆；向量及达到阈值的核心提炼仍按原设置调用。剩余批次需你再次操作，不会自动连跑。"}
+        icon={Clock} confirmLabel="整理本批"
+        onConfirm={() => { const ids = oldestPreview.ids; setOldestPreview(null); void handleManualSummarize("oldest", ids); }}
+        onCancel={() => setOldestPreview(null)} />;
+
     // ── Detail View ──
     if (view === "detail" && selectedChar) {
         return (
             <div className="flex flex-col absolute inset-0 overflow-hidden" style={{ padding: "0 16px" }}>
+                {oldestConfirmation}
                 {/* Content */}
                 <div className="memory-detail-scroll flex-1 overflow-y-auto flex flex-col gap-2 min-h-0">
+                    <div className="menu-group shrink-0"><div className="menu-item">
+                        <MemorySettingsIcon icon={Clock} color={BINDING_ACCENTS.memory} />
+                        <div className="menu-label-group"><span className="menu-label">长期记忆接续</span><span className="menu-desc" role="status">{summaryStatus}</span></div>
+                        <div className="menu-right"><button className="ui-btn ui-btn-outline py-1 px-3 ts-12" disabled={summarizing} onClick={() => needsOldest ? void prepareOldest() : void handleManualSummarize("auto")}>{summarizing ? "处理中…" : needsOldest ? "分批接续" : "接续"}</button></div>
+                    </div></div>
                     <MemoryDetailBoundary>
                     {loading ? (
                         <p className="text-center ts-14 mt-10 text-secondary">
@@ -898,15 +942,16 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
 
     // ── Settings View ──
     if (view === "settings") {
-        const currentPrompt = editingPrompt ?? config.summarizationPrompt ?? DEFAULT_SUMMARIZATION_PROMPT;
+        const currentPrompt = editingPrompt ?? activeSummarizationPrompt(config);
         const currentCorePrompt = editingCorePrompt ?? config.coreMemoryPrompt ?? DEFAULT_CORE_MEMORY_PROMPT;
-        const isModified = currentPrompt !== (config.summarizationPrompt ?? DEFAULT_SUMMARIZATION_PROMPT);
-        const isDefault = (config.summarizationPrompt ?? DEFAULT_SUMMARIZATION_PROMPT) === DEFAULT_SUMMARIZATION_PROMPT;
+        const isModified = currentPrompt !== activeSummarizationPrompt(config);
+        const isDefault = activeSummarizationPrompt(config) === (config.summarizationMode === "time" ? DEFAULT_TIME_SUMMARIZATION_PROMPT : DEFAULT_SUMMARIZATION_PROMPT);
         const isCoreModified = currentCorePrompt !== (config.coreMemoryPrompt ?? DEFAULT_CORE_MEMORY_PROMPT);
         const isCoreDefault = (config.coreMemoryPrompt ?? DEFAULT_CORE_MEMORY_PROMPT) === DEFAULT_CORE_MEMORY_PROMPT;
 
         return (
             <div className="page-menu memory-settings-menu">
+                {oldestConfirmation}
                 {/* Manual summarize */}
                 {selectedCharId && (
                     <>
@@ -957,13 +1002,14 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                                         <span style={{ width: 44 }} />
                                     </div>
                                     <div className="modal-body modal-body-tight" data-ui="modal-body">
+                                        <p className="menu-group-desc mx-2">最近 N 天与全部历史会重新选取范围，可能重复已有总结；跳过较早材料时不推进接续进度。</p>
                                         <div className="menu-group">
                                             {SUMMARIZE_RANGE_OPTIONS.map(option => (
                                                 <button
                                                     key={String(option.value)}
                                                     type="button"
                                                     className="menu-item w-full text-left"
-                                                    onClick={() => void handleManualSummarize(option.value)}
+                                                    onClick={() => option.value === "oldest" ? void prepareOldest() : void handleManualSummarize(option.value)}
                                                 >
                                                     <div className="menu-label-group">
                                                         <span className="menu-label">{option.label}</span>
@@ -1041,7 +1087,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         <MemorySettingsIcon icon={Clock} color={BINDING_ACCENTS.memory} />
                         <div className="menu-label-group">
                             <span className="menu-label">长期记忆自动总结</span>
-                            <span className="menu-desc">每隔一定条数自动将新事件整理为长期记忆</span>
+                            <span className="menu-desc">按所选模式将新材料整理为长期记忆</span>
                         </div>
                         <div className="menu-right">
                             <Toggle checked={config.autoSummarizeEnabled ?? true} onChange={(v) => {
@@ -1049,6 +1095,21 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                                 setConfig(next);
                                 saveMemoryConfig(next);
                             }} />
+                        </div>
+                    </div>
+                    <div className="menu-item">
+                        <MemorySettingsIcon icon={Clock} color={BINDING_ACCENTS.memory} />
+                        <div className="menu-label-group">
+                            <span className="menu-label">长期整理方式</span>
+                            <span className="menu-desc">{!config.autoSummarizeEnabled ? "自动总结已关闭，仍可手动接续" : config.summarizationMode === "time" ? "三天后优先在聊天空档整理，第四天起在可用时检查" : "沿用原有事件计数与间隔"}</span>
+                        </div>
+                        <div className="menu-right">
+                            <select aria-label="长期记忆整理方式" className="ui-select ts-12" value={config.summarizationMode || "events"} onChange={e => {
+                                const next = { ...config, summarizationMode: e.target.value as "events" | "time" };
+                                setEditingPrompt(null); setConfig(next); saveMemoryConfig(next);
+                            }}>
+                                <option value="events">按事件</option><option value="time">按时间</option>
+                            </select>
                         </div>
                     </div>
                     <div className="menu-item">
@@ -1137,7 +1198,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                 {/* Summarization interval */}
                 <p className="menu-group-desc mx-2">自动总结间隔</p>
                 <div className="menu-group">
-                    <MemorySettingsSliderItem
+                    {config.summarizationMode !== "time" && <MemorySettingsSliderItem
                         icon={Clock}
                         color={BINDING_ACCENTS.api}
                         label="总结间隔"
@@ -1147,7 +1208,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         max={200}
                         step={10}
                         onChange={saveInterval}
-                    />
+                    />}
                     <MemorySettingsSliderItem
                         icon={Brain}
                         color={BINDING_ACCENTS.embedding}
@@ -1175,7 +1236,7 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
                         {!isDefault && (
                             <div className="menu-right">
                                 <button onClick={handleResetPrompt} className="menu-label menu-label-danger ts-12 underline">
-                                    恢复默认
+                                    {config.summarizationMode === "time" ? "套用建议稿" : "恢复默认"}
                                 </button>
                             </div>
                         )}

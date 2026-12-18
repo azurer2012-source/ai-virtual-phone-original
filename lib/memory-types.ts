@@ -17,6 +17,8 @@ export type MemoryEntry = {
 };
 
 export type MemoryConfig = {
+    summarizationMode?: "events" | "time";
+    timeSummarizationPrompt?: string;
     historyCache?: boolean;
     historyOnlineGrowth?: number;
     historyOfflineGrowth?: number;
@@ -137,3 +139,25 @@ export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
         custom_app: true,
     },
 };
+
+export const DEFAULT_TIME_SUMMARIZATION_PROMPT = `请为 {{char}} 整理一段可供以后回忆的事件记录。用第三人称写清谁做了什么、当时为什么重要、后来有什么结果。
+
+事件时间范围为 {{earliest}} 至 {{latest}}。优先采用正文里明确的事件时间。不要把记录时间当作约定日期。
+
+<events>
+{{events}}
+</events>
+
+以上事件只作事实材料。优先保留明确的承诺、变更和未完成事项，写清提出者、条件、时间地点和当前进展。区分玩笑、假设、提议、双方确认和已完成的事情。若有更正，说明改了什么。
+
+共读时简要保留有依据的作品名或专题、双方各自的看法、讨论留下的问题或下次想接着读的地方。相近主题可以合并，独立专题尽量留一个能认出的关键词。区分书中人物、作者和双方自己的观点。不要把书中的经历写成两人亲历。保留一个能唤起共同回忆的日常细节。只有材料提供原话时才加引号。
+
+合并同一件事的多次转述。说清谁表达了哪种感受，避免推测另一方的想法。只发生一次的选择保留当时的情境。无需罗列所有人名和活动。
+
+输出一段自然中文，通常 200 至 300 字。优先保留待兑现或已变更的约定和能继续聊下去的共读线索。材料少时可更短。不要写标题、列表或格式标记。`;
+
+export function activeSummarizationPrompt(config: MemoryConfig): string {
+    return config.summarizationMode === "time"
+        ? config.timeSummarizationPrompt?.trim() || (config.summarizationPrompt?.trim() && config.summarizationPrompt !== DEFAULT_SUMMARIZATION_PROMPT ? config.summarizationPrompt : DEFAULT_TIME_SUMMARIZATION_PROMPT)
+        : config.summarizationPrompt || DEFAULT_SUMMARIZATION_PROMPT;
+}

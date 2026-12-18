@@ -392,3 +392,17 @@ for (const mode of ["inherit","off","independent"]) {
 const charScope = id => beginWindow({},["identity",id,"session",false,"api","model"],1,"test",5,4,true,true,"test-"+id);
 assert.notEqual(charScope("alice").key,charScope("bob").key);
 console.log("PASS mixed character API bindings, relay with identical model name, isolated history keys");
+
+// MEM-03 baseline: a long-term memory injected before A changes the validated B prefix.
+for (const offline of [false,true]) {
+    const scope = "memory-inside-A-" + offline;
+    const before = make(scope, history(5), {offline}); before.send(); before.save();
+    for (let n=0;n<3;n++) {
+        const x=make(scope,history(5),{offline});
+        x.send(x.raw.map((m,i)=>i===0?{...m,content:m.content+"\nupdated-long-term-memory"}:m));
+        x.save();
+        if(n<2) assert.equal(x.d.failed,true);
+        else { assert.equal(x.d.diagnostic.reason,"validation_pause"); assert.equal(x.d.diagnostic.state,"paused"); }
+    }
+}
+console.log("PASS memory-inside-A reproduces known validation_pause in online/offline; pause preserved");

@@ -237,3 +237,8 @@ export function kvKeysWithPrefix(prefix: string): string[] {
 export function kvEntries(): Array<{ key: string; value: string }> {
     return Array.from(_cache.entries()).map(([key, value]) => ({ key, value }));
 }
+
+/** Read persisted data for an isolated summary snapshot without replacing live editor caches. */
+export async function kvReadPersisted(key: string): Promise<string | null> {
+    return (await kvDb.entries.get(key))?.value ?? null;
+}

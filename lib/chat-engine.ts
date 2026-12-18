@@ -1,3 +1,4 @@
+import { beginMemoryChatActivity } from "./memory-summary-activity";
 // lib/chat-engine.ts
 
 import { createSseJsonParser } from "./sse-json";
@@ -2163,6 +2164,8 @@ export async function generateOfflineChatCompletion(
     history: ChatMessage[],
     options?: { historyJob?: WindowJob; trace?: ChatDiagnosticTrace; signal?: AbortSignal; onStreamDelta?: (delta: string) => void; onToolNotice?: (notice: string) => void },
 ): Promise<OfflineChatCompletionResult> {
+    const finishMemoryActivity = beginMemoryChatActivity(session.contactId || session.id);
+    try {
     const { llmMessages, character, config, preset, regexes, userIdentity } = await buildChatPromptMessages(
         session,
         history,
@@ -2334,6 +2337,8 @@ export async function generateOfflineChatCompletion(
         presetName: preset?.name || "默认预设",
         reasoning: reasoning || undefined,
     };
+
+    } finally { setTimeout(finishMemoryActivity, 2000); }
 }
 
 async function generateNativeChatCompletion(
@@ -2733,6 +2738,8 @@ export async function generateChatCompletion(
     options?: ChatPromptBuildOptions & { signal?: AbortSignal },
     callbacks?: ChatCompletionCallbacks,
 ): Promise<ChatCompletionResult> {
+    const finishMemoryActivity = beginMemoryChatActivity(session.contactId || session.id);
+    try {
     // 发送兜底（离线推送）：生成期间在服务端挂一张带心跳租约的保险单，
     // 本地完成即撤销；App 被杀则心跳停跳，服务端接管生成并推送。
     const bailoutRef: ReplyBailoutRef = {
@@ -2756,6 +2763,8 @@ export async function generateChatCompletion(
             else handle.release();
         }
     }
+
+    } finally { setTimeout(finishMemoryActivity, 2000); }
 }
 
 async function generateChatCompletionCore(

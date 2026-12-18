@@ -1,6 +1,7 @@
-import { loadChatSessions } from "./chat-storage";
+import { beginMemoryChatActivity } from "./memory-summary-activity";
+import { loadChatSessions, type ChatSession } from "./chat-storage";
 import { formatChatTimestamp } from "./llm-prompt-assembler";
-import { kvGet, kvRemove, kvSet, registerDynamicPrefix } from "./kv-db";
+import { kvGet, kvRemove, kvSetAsync, registerDynamicPrefix } from "./kv-db";
 
 const CHAT_OFFLINE_TURNS_PREFIX = "ai_phone_chat_offline_turns:";
 registerDynamicPrefix(CHAT_OFFLINE_TURNS_PREFIX);
@@ -66,8 +67,10 @@ function normalizeTurn(value: unknown): ChatOfflineTurn | null {
 }
 
 export function loadChatOfflineTurns(sessionId: string): ChatOfflineTurn[] {
+    return parseChatOfflineTurns(kvGet(storageKey(sessionId)));
+}
+export function parseChatOfflineTurns(raw: string | null): ChatOfflineTurn[] {
     try {
-        const raw = kvGet(storageKey(sessionId));
         const parsed = raw ? JSON.parse(raw) as unknown : [];
         if (!Array.isArray(parsed)) return [];
         return parsed
@@ -84,7 +87,13 @@ export function saveChatOfflineTurns(sessionId: string, turns: ChatOfflineTurn[]
         .map(normalizeTurn)
         .filter((turn): turn is ChatOfflineTurn => Boolean(turn))
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    kvSet(storageKey(sessionId), JSON.stringify(normalized));
+    const session = loadChatSessions().find(s => s.id === sessionId);
+    const ids = session?.isGroup ? session.participantIds || [] : [session?.contactId || sessionId];
+    const finishes = ids.map(beginMemoryChatActivity);
+    void kvSetAsync(storageKey(sessionId), JSON.stringify(normalized)).then(
+        () => finishes.forEach(f => f()),
+        () => finishes.forEach(f => f(false)),
+    );
 }
 
 export function clearChatOfflineTurns(sessionId: string): void {
@@ -166,9 +175,9 @@ function compactProjectionText(text: string, maxLen: number): string {
 
 export function loadChatOfflineProjectionEntries(
     characterId: string,
-    options?: { afterTimestamp?: string; excludeSessionId?: string },
+    options?: { afterTimestamp?: string; excludeSessionId?: string; sessions?: ChatSession[]; turnsBySession?: Record<string, ChatOfflineTurn[]> },
 ): ChatOfflineProjectionEntry[] {
-    const sessions = loadChatSessions().filter((session) => {
+    const sessions = (options?.sessions ?? loadChatSessions()).filter((session) => {
         if (session.id === options?.excludeSessionId) return false;
         if (session.isGroup) return session.participantIds?.includes(characterId);
         return session.contactId === characterId;
@@ -176,7 +185,7 @@ export function loadChatOfflineProjectionEntries(
 
     const entries: ChatOfflineProjectionEntry[] = [];
     for (const session of sessions) {
-        for (const turn of loadChatOfflineTurns(session.id)) {
+        for (const turn of options?.turnsBySession?.[session.id] ?? loadChatOfflineTurns(session.id)) {
             if (options?.afterTimestamp && turn.createdAt <= options.afterTimestamp) continue;
             const summaryText = compactProjectionText(turn.summary, 500);
             if (!summaryText) continue;

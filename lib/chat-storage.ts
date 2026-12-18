@@ -1,11 +1,12 @@
+import { beginMemoryChatActivity } from "./memory-summary-activity";
 // lib/chat-storage.ts
 import { parseExcerpt } from "@/lib/reading-excerpt";
 
 import {
     chatDb,
     initChatDb,
-    dbPutMessage, dbDeleteMessage, dbDeleteMessagesBySession, dbDeleteMessagesByIds,
-    dbPutMessages, dbPutSessions, dbPutContacts, dbDeleteSession,
+    dbPutMessage as rawPutMessage, dbDeleteMessage, dbDeleteMessagesBySession, dbDeleteMessagesByIds,
+    dbPutMessages as rawPutMessages, dbPutSessions, dbPutContacts, dbDeleteSession,
     dbReplaceContacts, dbReplaceSessions,
 } from "./chat-db";
 import { resolveUserIdentity } from "./settings-storage";
@@ -2235,4 +2236,23 @@ export function getLatestCharacterStateValues(
         });
 
     return candidates[0]?.stateValues || [];
+}
+
+// 总结检查必须等待实际聊天落库；保存失败的缓存数据不作为自动总结依据。
+function memoryPersistenceLeases(messages: ChatMessage[]) {
+    const sessions = _sessionsCache;
+    const ids = new Set<string>();
+    for (const message of messages) {
+        const session = sessions.find(s => s.id === message.sessionId);
+        for (const id of session?.isGroup ? session.participantIds || [] : [session?.contactId || message.sessionId]) ids.add(id);
+    }
+    return [...ids].map(beginMemoryChatActivity);
+}
+function dbPutMessage(message: ChatMessage): void {
+    const finishes = memoryPersistenceLeases([message]);
+    void rawPutMessage(message).then(saved => finishes.forEach(f => f(saved)));
+}
+function dbPutMessages(messages: ChatMessage[]): void {
+    const finishes = memoryPersistenceLeases(messages);
+    void rawPutMessages(messages).then(saved => finishes.forEach(f => f(saved)));
 }

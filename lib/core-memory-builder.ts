@@ -4,8 +4,8 @@ import {
     loadMemoryConfig,
     loadMemoryEntriesByType,
     saveMemoryEntry,
-    getCoreMemoryCounter,
-    resetCoreMemoryCounter,
+    loadSummaryCoreCount,
+    resetSummaryCoreCount,
     getLastCoreSummarizedTimestamp,
     setLastCoreSummarizedTimestamp,
 } from "./memory-storage";
@@ -34,7 +34,13 @@ function formatCoreTimelineForSummarization(
     };
 }
 
-export async function runCoreMemoryPipeline(
+export async function runCoreMemoryPipeline(characterId: string, characterName: string, options?: { force?: boolean }): Promise<{ success: boolean; error?: string; rebuiltCount?: number }> {
+    if (typeof navigator === "undefined" || !navigator.locks) return { success: false, error: "当前浏览器不支持安全的记忆锁" };
+    return navigator.locks.request("float-memory-summary:" + characterId, { ifAvailable: true }, lock =>
+        lock ? runLockedCoreMemoryPipeline(characterId, characterName, options) : Promise.resolve({ success: false, error: "该角色正在整理记忆" }));
+}
+
+async function runLockedCoreMemoryPipeline(
     characterId: string,
     characterName: string,
     options?: { force?: boolean },
@@ -66,7 +72,7 @@ export async function runCoreMemoryPipeline(
         .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
     if (entries.length === 0) {
-        if (!options?.force) resetCoreMemoryCounter(characterId);
+        if (!options?.force) await resetSummaryCoreCount(characterId);
         return { success: false, error: "没有新的长期记忆需要总结" };
     }
 
@@ -134,7 +140,7 @@ export async function runCoreMemoryPipeline(
 
     setLastCoreSummarizedTimestamp(characterId, latest);
     if (!options?.force) {
-        resetCoreMemoryCounter(characterId);
+        await resetSummaryCoreCount(characterId);
     }
 
     return { success: true, rebuiltCount: 1 };
@@ -143,20 +149,21 @@ export async function runCoreMemoryPipeline(
 export async function maybeRunCoreMemoryPipeline(
     characterId: string,
     characterName: string,
-): Promise<void> {
+): Promise<{ success: boolean; error?: string } | undefined> {
     const config = loadMemoryConfig();
     if (!config.autoBuildCoreEnabled) return;
 
-    const counter = getCoreMemoryCounter(characterId);
+    const counter = await loadSummaryCoreCount(characterId);
     if (counter < config.coreSummarizationInterval) return;
 
     if (coreBuildingSet.has(characterId)) return;
     coreBuildingSet.add(characterId);
     try {
-        const result = await runCoreMemoryPipeline(characterId, characterName);
+        const result = await runLockedCoreMemoryPipeline(characterId, characterName);
         if (!result.success) {
             console.warn("[CoreMemory] Auto summary failed:", result.error);
         }
+        return result;
     } finally {
         coreBuildingSet.delete(characterId);
     }

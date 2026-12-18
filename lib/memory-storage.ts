@@ -9,7 +9,8 @@ import { openIndexedDbAtLeast } from "./idb-open";
 // ── Long-term memory DB (unchanged from v1) ──
 
 const DB_NAME = "ai_phone_memory_db_v1";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
+const SUMMARY_STORE = "summary_progress";
 const STORE_NAME = "memories";
 
 const CONFIG_KEY = "ai_phone_memory_config_v1";
@@ -34,7 +35,8 @@ async function openDb(): Promise<IDBDatabase | null> {
     if (!hasBrowserApi()) return null;
     // Open at >= DB_VERSION: a backup restore may have bumped the stored version
     // higher, and opening at a fixed lower version would throw a VersionError.
-    return openIndexedDbAtLeast(DB_NAME, DB_VERSION, (db, _oldVersion, tx) => {
+    const upgrade = (db: IDBDatabase, _oldVersion: number, tx: IDBTransaction | null) => {
+        if (!db.objectStoreNames.contains(SUMMARY_STORE)) db.createObjectStore(SUMMARY_STORE, { keyPath: "characterId" });
         let store: IDBObjectStore;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
             store = db.createObjectStore(STORE_NAME, { keyPath: "id" });
@@ -42,6 +44,13 @@ async function openDb(): Promise<IDBDatabase | null> {
             store = tx!.objectStore(STORE_NAME);
         }
         ensureMemoryIndexes(store);
+    };
+    return openIndexedDbAtLeast(DB_NAME, DB_VERSION, upgrade).then(async db => {
+        // 旧备份可能把版本升到 4 以上但不包含新进度 store，仅补结构，不改原记录。
+        if (db.objectStoreNames.contains(SUMMARY_STORE)) return db;
+        const version = db.version + 1;
+        db.close();
+        return openIndexedDbAtLeast(DB_NAME, version, upgrade);
     }).catch(() => null);
 }
 
@@ -56,13 +65,14 @@ function runRequest<T>(req: IDBRequest<T>): Promise<T> {
 
 export async function saveMemoryEntry(entry: MemoryEntry): Promise<void> {
     const db = await openDb();
-    if (!db) return;
+    if (!db) throw new Error("记忆数据库不可用，未保存");
     try {
         const tx = db.transaction(STORE_NAME, "readwrite");
         tx.objectStore(STORE_NAME).put(entry);
         await new Promise<void>((res, rej) => {
             tx.oncomplete = () => res();
             tx.onerror = () => rej(tx.error);
+            tx.onabort = () => rej(tx.error || new Error("记忆保存被中断"));
         });
     } finally {
         db.close();
@@ -192,6 +202,7 @@ export function loadMemoryConfig(): MemoryConfig {
 export function saveMemoryConfig(config: MemoryConfig): void {
     if (typeof window === "undefined") return;
     kvSet(CONFIG_KEY, JSON.stringify(config));
+    window.dispatchEvent(new CustomEvent("memory-summary-config-changed"));
 }
 
 // ── Per-character event counter (localStorage) ──
@@ -262,4 +273,76 @@ export function getLastCoreSummarizedTimestamp(characterId: string): string | nu
 export function setLastCoreSummarizedTimestamp(characterId: string, ts: string): void {
     if (typeof window === "undefined") return;
     kvSet(LAST_CORE_SUMMARY_TS_PREFIX + characterId, ts);
+}
+
+// 与长期记录在同一数据库、同一事务提交；备份/恢复和记忆模块清除包含整个数据库。
+export type SummaryProgress = {
+    characterId: string;
+    coveredAt?: string;
+    coveredIds?: string[];
+    /** 已确实保存的材料 ID；保留稍后可见的早期记录。 */
+    processedIds?: string[];
+    /** 朋友圈等聚合记录保留已处理版本时间，新评论不能仅因 post ID 相同被跳过。 */
+    processedVersions?: Record<string, string>;
+    trackingAfter?: string;
+    trackingBoundaryIds?: string[];
+    automaticHold?: string;
+    completedAt?: string;
+    cycleStartedAt?: string;
+    batchId?: string;
+    coreCount?: number;
+    attempt?: { id: string; startedAt: string; error?: string };
+    status?: string;
+};
+
+export async function loadSummaryProgress(characterId: string): Promise<SummaryProgress> {
+    const db = await openDb();
+    if (!db) throw new Error("记忆数据库不可用");
+    try {
+        if (!db.objectStoreNames.contains(SUMMARY_STORE)) throw new Error("记忆进度结构缺失，请重新备份恢复后重试");
+        return await runRequest(db.transaction(SUMMARY_STORE).objectStore(SUMMARY_STORE).get(characterId)) || { characterId };
+    } finally { db.close(); }
+}
+
+export async function saveSummaryProgress(progress: SummaryProgress, entry?: MemoryEntry): Promise<void> {
+    const db = await openDb();
+    if (!db) throw new Error("记忆数据库不可用，未保存");
+    try {
+        const tx = db.transaction(entry ? [STORE_NAME, SUMMARY_STORE] : [SUMMARY_STORE], "readwrite");
+        tx.objectStore(SUMMARY_STORE).put(progress);
+        if (entry) tx.objectStore(STORE_NAME).add(entry);
+        await new Promise<void>((resolve, reject) => {
+            tx.oncomplete = () => resolve();
+            tx.onerror = tx.onabort = () => reject(tx.error || new Error("记忆保存被中断"));
+        });
+    } finally { db.close(); }
+}
+
+export async function loadSummaryCoreCount(characterId: string): Promise<number> {
+    return (await loadSummaryProgress(characterId)).coreCount ?? getCoreMemoryCounter(characterId);
+}
+export async function resetSummaryCoreCount(characterId: string): Promise<void> {
+    const progress = await loadSummaryProgress(characterId);
+    await saveSummaryProgress({ ...progress, coreCount: 0 });
+    resetCoreMemoryCounter(characterId);
+}
+
+// 仅初始化首次近期周期，事务内重读以免覆盖另一个标签页刚提交的进度。
+export async function ensureSummaryCycleStart(characterId: string, startedAt: string): Promise<void> {
+    const db = await openDb();
+    if (!db) throw new Error("记忆数据库不可用");
+    try {
+        const tx = db.transaction(SUMMARY_STORE, "readwrite");
+        const store = tx.objectStore(SUMMARY_STORE);
+        const request = store.get(characterId);
+        request.onsuccess = () => {
+            const progress: SummaryProgress = request.result || { characterId };
+            if (!progress.cycleStartedAt && !progress.completedAt && !progress.coveredAt && !progress.attempt) store.put({ ...progress, cycleStartedAt: startedAt });
+        };
+        await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error); });
+    } finally { db.close(); }
+}
+
+export function consumeEventCounter(characterId: string, consumed: number): void {
+    if (typeof window !== "undefined") kvSet(EVENT_COUNTER_PREFIX + characterId, String(Math.max(0, getEventCounter(characterId) - consumed)));
 }

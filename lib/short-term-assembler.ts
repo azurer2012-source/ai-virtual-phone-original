@@ -4,7 +4,7 @@ import { chooseStart, type HistoryDraft } from "./history-window";
 // a unified timeline. Replaces the old ShortTermEvent IndexedDB approach.
 // Used by: memory-bank-page (UI display), memory-summarizer (summarization input).
 
-import { isReadingDiscussMessage, isSystemInstructionMessage, loadChatSessions, loadChatMessages, type ChatMessage } from "./chat-storage";
+import { isReadingDiscussMessage, isSystemInstructionMessage, loadChatSessions, loadChatMessages, type ChatMessage, type ChatSession } from "./chat-storage";
 import { buildGroupAdminBracketText } from "./group-admin";
 import { loadMomentPosts, loadMomentComments } from "./moments-storage";
 import { loadCharacters } from "./character-storage";
@@ -61,6 +61,8 @@ export type NativeTimelineEntry = {
     groupName?: string;      // for group chat: display name of the group
     timestamp: string; // ISO date
     content: string;   // formatted content for display / summarization
+    readingDiscussion?: boolean;
+    readingBookTitle?: string;
     momentsMeta?: NativeMomentMeta;
     customAppId?: string;
     customAppName?: string;
@@ -163,6 +165,8 @@ export function loadNativeTimeline(
     characterId: string,
     options?: {
         afterTimestamp?: string;
+        forSummarization?: boolean;
+        chatSnapshot?: { sessions: ChatSession[]; messages: ChatMessage[]; offlineEntries: ReturnType<typeof loadChatOfflineProjectionEntries> };
         userName?: string;
         appId?: import("./settings-types").ContentAppId;
         excludeOfflineSessionId?: string;
@@ -178,16 +182,17 @@ export function loadNativeTimeline(
     const timestampOptions = options?.promptTimestampOptions;
 
     // ── Chat messages ──
-    const sessions = loadChatSessions();
+    const sessions = options?.chatSnapshot?.sessions ?? loadChatSessions();
     // Include direct chat session AND group sessions where this character participates
     const session = sessions.find(s => !s.isGroup && s.contactId === characterId);
     const groupSessions = sessions.filter(s => s.isGroup && s.participantIds?.includes(characterId));
 
     // Process group sessions
     for (const gs of groupSessions) {
-        const messages = loadChatMessages(gs.id);
+        const messages = options?.chatSnapshot ? options.chatSnapshot.messages.filter(m => m.sessionId === gs.id) : loadChatMessages(gs.id);
         for (const msg of messages) {
             if (msg.isRetracted) continue;
+            if (options?.forSummarization && (msg.role === "tool" || msg.mediaType === "tool_call" || msg.mediaType === "tool_result" || (msg.role === "system" && !isSystemInstructionMessage(msg)))) continue;
             if (isPromptHiddenChatMessage(msg)) continue;
             if (options?.afterTimestamp && msg.createdAt <= options.afterTimestamp) continue;
 
@@ -270,14 +275,17 @@ export function loadNativeTimeline(
                 groupName: gs.groupName || "群聊",
                 timestamp: msg.createdAt,
                 content: `${msgLabel} ${sender}: ${content}`,
+                readingDiscussion: isReadingDiscussMessage(msg),
+                readingBookTitle: msg.mediaData?.readingBookTitle?.trim(),
             });
         }
     }
 
     if (session) {
-        const messages = loadChatMessages(session.id);
+        const messages = options?.chatSnapshot ? options.chatSnapshot.messages.filter(m => m.sessionId === session.id) : loadChatMessages(session.id);
         for (const msg of messages) {
             if (msg.isRetracted) continue;
+            if (options?.forSummarization && (msg.role === "tool" || msg.mediaType === "tool_call" || msg.mediaType === "tool_result" || (msg.role === "system" && !isSystemInstructionMessage(msg)))) continue;
             if (isPromptHiddenChatMessage(msg)) continue;
             if (options?.afterTimestamp && msg.createdAt <= options.afterTimestamp) continue;
 
@@ -386,6 +394,8 @@ export function loadNativeTimeline(
                 sourceDetail: "direct",
                 timestamp: msg.createdAt,
                 content: `${msgLabel} ${sender}: ${content}`,
+                readingDiscussion: isReadingDiscussMessage(msg),
+                readingBookTitle: msg.mediaData?.readingBookTitle?.trim(),
             });
         }
     }
@@ -535,7 +545,7 @@ export function loadNativeTimeline(
     }
 
     // ── Offline chat projections ──
-    const offlineEntries = loadChatOfflineProjectionEntries(characterId, {
+    const offlineEntries = options?.chatSnapshot?.offlineEntries ?? loadChatOfflineProjectionEntries(characterId, {
         afterTimestamp: options?.afterTimestamp,
         excludeSessionId: options?.excludeOfflineSessionId,
     });
@@ -899,7 +909,7 @@ export function filterTimelineByAllowedSources(
     return entries.filter(entry => {
         const source = entry.sourceApp;
         if (source === "chat") {
-            if (entry.sourceDetail === "group") return rules.group_chat !== false;
+            if (entry.sourceDetail === "group" || entry.groupSessionId) return rules.group_chat !== false;
             return rules.chat !== false;
         }
         if (source === "story") return rules.story !== false;
@@ -1440,13 +1450,14 @@ export function formatTimelineForSummarization(
     if (entries.length === 0) return null;
 
     const timeAware = resolvePromptTimeAware(options?.timeAware);
-    const eventsText = entries
-        .map(e => `- ${timeAware ? e.content : formatStoredPromptEventContent(e.content, {
-            label: "事件",
-            timestamp: e.timestamp,
-            timeAware,
-        })}`)
-        .join("\n");
+    let book: string | undefined;
+    const eventsText = entries.map(e => {
+        const title = e.readingDiscussion ? e.readingBookTitle : undefined;
+        const heading = title && title !== book ? "[共读作品：" + title + "]\n" : "";
+        book = title;
+        const content = timeAware ? e.content : formatStoredPromptEventContent(e.content, { label: "事件", timestamp: e.timestamp, timeAware });
+        return heading + "- " + content;
+    }).join("\n");
     return {
         eventsText,
         earliest: entries[0].timestamp,

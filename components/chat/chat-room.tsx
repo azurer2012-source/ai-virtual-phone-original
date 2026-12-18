@@ -1,4 +1,6 @@
 "use client";
+import { beginMemoryChatActivity } from "@/lib/memory-summary-activity";
+
 import type { Excerpt } from "@/lib/reading-excerpt";
 import { ExcerptPanel } from "@/components/reading/excerpt-panel";
 import { findRenderedText } from "@/lib/find-rendered-text";
@@ -326,6 +328,16 @@ type ManagedGenerationOptions = {
     onDecline?: () => void | Promise<void>;
 };
 
+const memoryActivityRuns = new Map<string, () => void>();
+function startMemoryActivity(sessionId: string) {
+    memoryActivityRuns.get(sessionId)?.();
+    const target = loadChatSessions().find(s => s.id === sessionId);
+    const ids = target?.isGroup ? target.participantIds || [] : [target?.contactId || sessionId];
+    const finishes = ids.map(id => beginMemoryChatActivity(id));
+    memoryActivityRuns.set(sessionId, () => finishes.forEach(f => f()));
+}
+function finishMemoryActivity(sessionId: string) { memoryActivityRuns.get(sessionId)?.(); memoryActivityRuns.delete(sessionId); }
+
 const activeGenerationRuns = new Map<string, ActiveGenerationRun>();
 const activeOfflineGenerationRuns = new Map<string, Omit<ActiveGenerationRun, "pendingNativeToolCalls">>();
 
@@ -360,6 +372,7 @@ function hasActiveGenerationLock(sessionId: string): boolean {
 }
 
 function createGenerationRun(sessionId: string): ActiveGenerationRun {
+    startMemoryActivity(sessionId);
     const existing = activeGenerationRuns.get(sessionId);
     existing?.controller.abort();
     const run: ActiveGenerationRun = {
@@ -380,6 +393,7 @@ function finishGenerationRun(sessionId: string, runId: string): boolean {
     const run = activeGenerationRuns.get(sessionId);
     if (!run || run.runId !== runId) return false;
     activeGenerationRuns.delete(sessionId);
+    finishMemoryActivity(sessionId);
     return true;
 }
 
@@ -406,6 +420,7 @@ function cancelGenerationRun(sessionId: string): ActiveGenerationRun | null {
     if (!run) return null;
     run.controller.abort();
     activeGenerationRuns.delete(sessionId);
+    finishMemoryActivity(sessionId);
     return run;
 }
 
@@ -426,6 +441,7 @@ function throwIfGenerationStopped(guard?: GenerationRunGuard): void {
 }
 
 function createOfflineGenerationRun(sessionId: string): Omit<ActiveGenerationRun, "pendingNativeToolCalls"> {
+    startMemoryActivity(sessionId);
     const existing = activeOfflineGenerationRuns.get(sessionId);
     existing?.controller.abort();
     const run = {
@@ -445,6 +461,7 @@ function finishOfflineGenerationRun(sessionId: string, runId: string): boolean {
     const run = activeOfflineGenerationRuns.get(sessionId);
     if (!run || run.runId !== runId) return false;
     activeOfflineGenerationRuns.delete(sessionId);
+    finishMemoryActivity(sessionId);
     return true;
 }
 
@@ -453,6 +470,7 @@ function cancelOfflineGenerationRun(sessionId: string): boolean {
     if (!run) return false;
     run.controller.abort();
     activeOfflineGenerationRuns.delete(sessionId);
+    finishMemoryActivity(sessionId);
     return true;
 }
 

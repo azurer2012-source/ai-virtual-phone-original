@@ -1,5 +1,6 @@
 "use client";
 
+import { beginMemoryChatActivity } from "@/lib/memory-summary-activity";
 import { useState, useEffect, useRef, useCallback, useMemo, useLayoutEffect } from "react";
 import { Bot, ChevronDown, ChevronRight, Languages, Menu, Minus, PenLine, Rocket, SendHorizontal, X, ZoomIn } from "lucide-react";
 import {
@@ -1422,6 +1423,7 @@ export function ReadingViewer({ book, onBack }: Props) {
         });
         setChatMessages(prev => [...prev, userMsg]);
 
+        const finishMemoryActivity = beginMemoryChatActivity(companionId);
         setChatting(true);
         try {
             const sourceChapters = isPdf
@@ -1468,6 +1470,7 @@ export function ReadingViewer({ book, onBack }: Props) {
             console.error("[Reading] Chat error:", err);
         } finally {
             setChatting(false);
+            finishMemoryActivity();
         }
     };
 
