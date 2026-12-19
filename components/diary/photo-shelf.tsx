@@ -5,7 +5,7 @@ import { Bookmark, UserRound } from "lucide-react";
 import { kvGet, kvSet } from "@/lib/kv-db";
 import "./photo-shelf.css";
 
-const STORAGE_KEY = "diary_photo_styles_v1";
+const STORAGE_KEY = "diary_photo_styles_v2";
 const styles = ["flax", "clover", "fern", "lavender", "wheat", "rose"] as const;
 type Style = typeof styles[number];
 type Card = {
@@ -19,31 +19,43 @@ type Card = {
   onOpen: () => void;
 };
 
-// Pick from the least-used designs first. Preserve old assignments when
-// adding a new entry reorders the shelf or a character appears in both apps.
-function assignStyles(ids: string[]) {
+const columns: readonly (readonly Style[])[] = [
+  ["flax", "fern", "wheat"],
+  ["clover", "lavender", "rose"],
+];
+const clusters = new Set<Style>(["flax", "lavender", "wheat"]);
+
+// Remember both sides independently. The two shelves can sort the same
+// character into different columns, and new entries can change their order.
+function assignStyles(keys: string[]) {
   const saved = new Map<string, Style>();
   try {
-    for (const [id, style] of JSON.parse(kvGet(STORAGE_KEY) || "[]")) {
-      if (typeof id === "string" && styles.includes(style)) saved.set(id, style);
+    const current = kvGet(STORAGE_KEY);
+    for (const [key, style] of JSON.parse(current || kvGet("diary_photo_styles_v1") || "[]")) {
+      if (typeof key !== "string" || !styles.includes(style)) continue;
+      // A legacy preference belongs only to the side its plant fits.
+      const side = columns[0].includes(style) ? 0 : 1;
+      saved.set(current ? key : JSON.stringify([key, side]), style);
     }
   } catch { /* Ignore malformed decoration preferences. */ }
+
   const counts = new Map<Style, number>(styles.map(style => [style, 0]));
-  for (const id of new Set(ids)) {
-    const style = saved.get(id);
-    if (style) counts.set(style, counts.get(style)! + 1);
-  }
-  const clusters = new Set<Style>(["flax", "lavender", "wheat"]);
+  keys.forEach((key, index) => {
+    const style = saved.get(key);
+    if (style && columns[index % 2].includes(style)) counts.set(style, counts.get(style)! + 1);
+    else saved.delete(key);
+  });
   let changed = false;
-  ids.forEach((id, index) => {
-    if (saved.has(id)) return;
-    const min = Math.min(...counts.values());
-    const pool = styles.filter(style => counts.get(style) === min);
-    const neighbor = saved.get(ids[index ^ 1]) ?? saved.get(ids[index - 2]);
+  keys.forEach((key, index) => {
+    if (saved.has(key)) return;
+    const column = columns[index % 2];
+    const min = Math.min(...column.map(style => counts.get(style)!));
+    const pool = column.filter(style => counts.get(style) === min);
+    const neighbor = saved.get(keys[index ^ 1]);
     const contrast = neighbor ? pool.filter(style => clusters.has(style) !== clusters.has(neighbor)) : [];
     const choices = contrast.length ? contrast : pool;
     const style = choices[Math.floor(Math.random() * choices.length)];
-    saved.set(id, style);
+    saved.set(key, style);
     counts.set(style, min + 1);
     changed = true;
   });
@@ -52,13 +64,14 @@ function assignStyles(ids: string[]) {
 }
 
 export function PhotoShelf({ cards }: { cards: Card[] }) {
-  const ids = JSON.stringify(cards.map(card => card.id));
+  const keys = cards.map((card, index) => JSON.stringify([card.id, index % 2]));
+  const signature = JSON.stringify(keys);
   const [assigned, setAssigned] = useState(new Map<string, Style>());
-  useEffect(() => { setAssigned(assignStyles(JSON.parse(ids))); }, [ids]);
+  useEffect(() => { setAssigned(assignStyles(JSON.parse(signature))); }, [signature]);
   return (
     <div className="photo-shelf">
-      {cards.map(card => (
-        <PhotoCard key={card.key ?? card.id} card={card} style={assigned.get(card.id)} />
+      {cards.map((card, index) => (
+        <PhotoCard key={card.key ?? card.id} card={card} style={assigned.get(keys[index])} />
       ))}
     </div>
   );
