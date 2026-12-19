@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
-import { Bookmark, ChevronLeft } from "lucide-react";
+import { PhotoShelf } from "./photo-shelf";
+import { ChevronLeft } from "lucide-react";
 import { CHAT_FAVORITES_UPDATED, groupChatFavorites, loadChatFavorites, removeChatFavorite, type ChatFavorite } from "@/lib/chat-favorites";
 import { loadChatContacts, loadChatSessions } from "@/lib/chat-storage";
 import { loadCharacters } from "@/lib/character-storage";
@@ -50,9 +51,17 @@ export function ChatFavoritesApp({ onBack }: { onBack: () => void }) {
         </button>)}
       </div> : <>
         {!folders.length && <p className="diary-entry-empty-line">还没有收藏。在聊天气泡菜单中选择“收藏”，也可以多选后合并收藏。</p>}
-        <div className="diary-shelf">{[0, 1].map(column => <div className="diary-shelf-column" key={column}>{folders.filter((_, i) => i % 2 === column).map((book, i) => <button key={book.id} type="button" className="diary-book" data-cover={i % 6} onClick={() => { setError(""); setFolderId(book.id); }}>
-          <span className="diary-book-spine" aria-hidden="true" /><span className="diary-book-frame" aria-hidden="true" /><span className="diary-book-label"><span className="diary-book-avatar">{bookCharacter(book)?.avatar ? <img src={bookCharacter(book)!.avatar!} alt="" /> : <Bookmark size={20} />}</span><strong>{bookCharacter(book)?.name || book.title}</strong><em>的收藏夹</em></span><span className="diary-book-meta"><span>{book.items.length} 条收藏</span></span>
-        </button>)}</div>)}</div>
+        <PhotoShelf cards={folders.map(book => {
+          const character = bookCharacter(book);
+          return {
+            id: character?.id ?? book.id,
+            name: character?.name || book.title,
+            avatar: character?.avatar,
+            count: book.items.length,
+            key: book.id,
+            onOpen: () => { setError(""); setFolderId(book.id); },
+          };
+        })} />
       </>}
     </main>
   </section>;

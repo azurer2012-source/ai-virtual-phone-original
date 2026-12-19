@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { Bot, ChevronLeft, Clock3, NotebookPen, Trash2, WandSparkles, X } from "lucide-react";
 import { DotsThree } from "@phosphor-icons/react";
 
+import { PhotoShelf } from "./photo-shelf";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
 import { generateDiaryEntryForCharacter } from "@/lib/diary-entry-engine";
@@ -667,20 +668,15 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
             ))}
           </div>
         ) : (
-          <div className="diary-shelf">
-            {[0, 1].map(column => (
-              <div className="diary-shelf-column" key={column}>
-                {books.filter((_, index) => index % 2 === column).map(book => (
-                  <DiaryBookCover
-                    key={book.characterId}
-                    book={book}
-                    busy={generatingCharacterIds.includes(book.characterId)}
-                    onOpen={() => setActiveCharacterId(book.characterId)}
-                  />
-                ))}
-              </div>
-            ))}
-          </div>
+          <PhotoShelf cards={books.map(book => ({
+            id: book.characterId,
+            name: book.characterName,
+            avatar: book.avatar,
+            count: book.entries.length,
+            date: formatEntryTime(book.entries[0].createdAt),
+            status: generatingCharacterIds.includes(book.characterId) ? <DiaryWritingStatus /> : null,
+            onOpen: () => setActiveCharacterId(book.characterId),
+          }))} />
         )}
       </main>
 
@@ -789,41 +785,12 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
   );
 }
 
-const DIARY_BOOK_COVER_COUNT = 6;
-
 function hashText(value: string): number {
   let hash = 0;
   for (let index = 0; index < value.length; index += 1) {
     hash = (hash * 31 + value.charCodeAt(index)) >>> 0;
   }
   return hash;
-}
-
-function DiaryBookCover({ book, busy, onOpen }: { book: DiaryBook; busy: boolean; onOpen: () => void }) {
-  const hash = hashText(book.characterId);
-  const latest = book.entries[0];
-  return (
-    <button
-      type="button"
-      className="diary-book"
-      data-cover={hash % DIARY_BOOK_COVER_COUNT}
-      onClick={onOpen}
-    >
-      <span className="diary-book-spine" aria-hidden="true" />
-      <span className="diary-book-frame" aria-hidden="true" />
-      <span className="diary-book-label">
-        <span className="diary-book-avatar">
-          {book.avatar ? <img src={book.avatar} alt="" /> : <Bot size={20} />}
-        </span>
-        <strong>{book.characterName}</strong>
-        <em>{busy ? <DiaryWritingStatus /> : "的日记本"}</em>
-      </span>
-      <span className="diary-book-meta">
-        <span>{book.entries.length} 篇</span>
-        <time>{formatEntryTime(latest.createdAt)}</time>
-      </span>
-    </button>
-  );
 }
 
 function DiaryPaperMetadata({ entry, number }: { entry: DiaryEntry; number?: number }) {

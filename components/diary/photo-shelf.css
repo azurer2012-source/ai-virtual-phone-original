@@ -1,0 +1,133 @@
+.photo-shelf {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  align-items: start;
+  gap: clamp(40px, 11vw, 64px) clamp(28px, 8vw, 46px);
+  padding: clamp(32px, 9vw, 50px) clamp(26px, 7vw, 42px) 28px;
+  overflow: clip;
+  max-width: 600px;
+  margin: 0 -16px;
+}
+
+.photo-shelf .shelf-print {
+  --mount: #bcc9df;
+  --tilt: 3deg;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  padding: 4% 4% 10px;
+  border: 0;
+  background: transparent;
+  color: #35322f;
+  text-align: center;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.shelf-print::before, .shelf-print::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 2px;
+  pointer-events: none;
+  box-shadow: 0 2px 5px #382f261f, 0 5px 12px #382f260b;
+}
+.shelf-print::before { inset: -2.5% -1.5%; background: var(--mount); transform: rotate(var(--tilt)); }
+.shelf-print::after { background: #fffefb; border: 1px solid #53483814; }
+.shelf-print:active { transform: scale(.985); }
+.shelf-print .shelf-photo {
+  width: 100%;
+  aspect-ratio: 4 / 5;
+  overflow: hidden;
+  display: grid;
+  grid-template: minmax(0,1fr) / minmax(0,1fr);
+  place-items: center;
+  background: var(--mount);
+  color: #fffdf8;
+}
+.shelf-print .shelf-photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: cover;
+  object-position: 50% 40%;
+}
+.shelf-print strong {
+  margin: 6px 10% 4px;
+  font: 400 calc(17px * var(--app-text-scale,1))/1.35 var(--diary-entry-font-family, "NoteWall Ximai", sans-serif);
+  overflow-wrap: anywhere;
+}
+.shelf-caption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1px 4px;
+  font-size: calc(10px * var(--app-text-scale,1));
+  font-variant-numeric: tabular-nums;
+  color: #716e69;
+  line-height: 1.5;
+}
+.shelf-caption > * { white-space: nowrap; }
+.shelf-caption time { margin-left: auto; }
+.shelf-print[data-plant="flax"] .shelf-caption { padding-left: 10%; }
+.shelf-print[data-plant="wheat"] .shelf-caption { padding-left: 15%; }
+.shelf-print[data-plant="lavender"] .shelf-caption { padding-right: 10%; }
+.shelf-print[data-plant] .shelf-plant {
+  position: absolute;
+  aspect-ratio: 1;
+  width: 58%;
+  bottom: 0;
+  left: -24%;
+  background: url("/diary/specimens.webp") 0 0 / 200% 300% no-repeat;
+  filter: drop-shadow(1px 2px 1px #33261533);
+  pointer-events: none;
+}
+.shelf-print[data-plant="clover"] { --mount: #c1c8ae; --tilt: -2.5deg; }
+.shelf-print[data-plant="fern"] { --mount: #d4d3d1; --tilt: 3deg; }
+.shelf-print[data-plant="lavender"] { --mount: #d6cbe0; --tilt: -3deg; }
+.shelf-print[data-plant="wheat"] { --mount: #e6d2bd; }
+.shelf-print[data-plant="rose"] { --mount: #e3c3c2; --tilt: -3deg; }
+.photo-shelf [data-plant="clover"] .shelf-plant { background-position: 100% 0; inset: -10% -15% auto auto; width: 44%; }
+.photo-shelf [data-plant="fern"] .shelf-plant { background-position: 0 50%; inset: 0 auto auto -31%; width: 83%; transform: translateY(-5%); }
+.photo-shelf [data-plant="lavender"] .shelf-plant { background-position: 100% 50%; inset: auto -28% 13% auto; width: 70%; }
+.photo-shelf [data-plant="wheat"] .shelf-plant { background-position: 0 100%; width: 73%; left: -28%; transform-origin: 53% 93%; transform: rotate(-13deg); }
+.photo-shelf [data-plant="rose"] .shelf-plant { background-position: 100% 100%; inset: -9% -12% auto auto; width: 41%; }
+.shelf-fastener { position: absolute; pointer-events: none; }
+.shelf-print:is([data-plant="flax"], [data-plant="lavender"]) .shelf-fastener {
+  width: 34%;
+  aspect-ratio: 2.5;
+  left: 32%;
+  top: -5%;
+  transform: rotate(-6deg);
+  background: repeating-linear-gradient(95deg,#ffffff16 0 1px,transparent 1px 3px), #ede4d2c9;
+  clip-path: polygon(0 3%,100% 0,98% 21%,100% 47%,98% 62%,100% 98%,0 100%,2% 78%,0 58%,2% 40%);
+}
+.photo-shelf .shelf-print[data-plant="lavender"] .shelf-fastener {
+  width: 25%; inset: 74% auto auto 25%; transform: rotate(4deg);
+}
+[data-plant="wheat"] .shelf-fastener {
+  left: 41%; top: 71%; width: 20%; aspect-ratio: 3.2; border-radius: 10px;
+  border: 1.5px solid #99753d; transform: rotate(10deg); box-shadow: 0 1px 2px #39270c42;
+}
+[data-plant="wheat"] .shelf-fastener::before {
+  content: "";
+  position: absolute;
+  inset: 26% 10% -1px -1px;
+  border: 1px solid #a78047;
+  border-left: 0;
+  border-radius: 0 10px 10px 0;
+}
+[data-plant="fern"] .shelf-fastener {
+  top: 3%; left: 65%; width: 16%; aspect-ratio: 3; border: 1px solid #736c62;
+  background: linear-gradient(#aaa398,#faf8f4,#908a82); border-radius: 2px;
+  box-shadow: 0 2px 2px #43352333;
+}
+[data-plant="fern"] .shelf-fastener::before {
+  content: ""; position: absolute; bottom: 100%; left: 20%; width: 60%; aspect-ratio: 1;
+  border: 1.5px solid #837e76; border-radius: 50% 50% 3px 3px;
+}
+@media (min-width: 632px) { .photo-shelf { margin-inline: auto; } }
