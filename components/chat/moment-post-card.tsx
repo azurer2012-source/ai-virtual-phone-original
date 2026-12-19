@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { photoUnconfirmed, subscribePhotoStatus } from "@/lib/moment-photo";
+import { useSyncExternalStore, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import type { MomentPost, MomentComment } from "@/lib/moments-types";
 import { BilingualTextBlock, MediaImageWithPreview } from "@/components/chat/message-bubble";
@@ -256,6 +257,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     const fallbackPhotoDescription = post.photoDescription && !post.photoUrl
         ? post.photoDescription
         : null;
+    const uncertain = useSyncExternalStore(subscribePhotoStatus, () => photoUnconfirmed(post), () => false);
     const canRetryPhoto = Boolean(fallbackPhotoDescription);
     const canRegeneratePhoto = Boolean(resolvedPhotoUrl)
         && Boolean(post.photoUrl)
@@ -403,12 +405,12 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                 <MomentInlineBilingualText text={fallbackPhotoDescription} defaultExpanded={defaultTranslationExpanded} />
                             </div>
                         </div>
-                        {post.photoGenerationStatus === "failed" && (
+                        {(uncertain || post.photoGenerationStatus === "failed") && (
                             <div className="ts-12 text-[var(--c-text)]">
-                                配图未完成。{onOpenPhotoDiagnostics && <button type="button" style={{ font: "inherit", color: "inherit", textDecoration: "underline", cursor: "pointer", padding: 0, background: "none", border: 0 }} onClick={() => onOpenPhotoDiagnostics(post.id)}>查看诊断</button>}
+                                {uncertain ? "配图结果未确认。" : "配图未完成。"}{onOpenPhotoDiagnostics && <button type="button" style={{ font: "inherit", color: "inherit", textDecoration: "underline", cursor: "pointer", padding: 0, background: "none", border: 0 }} onClick={() => onOpenPhotoDiagnostics(post.id)}>查看诊断</button>}
                             </div>
                         )}
-                        {post.photoGenerationStatus === "pending" && (
+                        {post.photoGenerationStatus === "pending" && !uncertain && (
                             <div className="ts-12 text-[var(--c-icon)] opacity-80">图片生成中…</div>
                         )}
                     </div>

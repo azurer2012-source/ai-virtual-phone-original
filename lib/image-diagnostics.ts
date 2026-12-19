@@ -12,7 +12,7 @@ export type ImageDiagnostic = ImageDiagnosticTarget & {
     roundId?: string;
     retryOf?: string;
     attempt: number;
-    outcome: ImageOutcome;
+    outcome: ImageOutcome | "unconfirmed";
     stages: { name: string; http?: number; elapsed: number }[];
 };
 
@@ -61,7 +61,7 @@ export function startImageDiagnostic(target: ImageDiagnosticTarget, manual: bool
                     const parent = (existing.result as ImageDiagnostic[])
                         .filter(row => row.outcome !== "skipped")
                         .reduce((latest, row) => !latest || row.attempt > latest.attempt ? row : latest, undefined as ImageDiagnostic | undefined);
-                    if (!redraw && parent?.outcome === "failed") entry.retryOf = parent.id;
+                    if (parent && ((!redraw && parent.outcome === "failed") || (target.kind === "moment" && parent.outcome === "pending"))) entry.retryOf = parent.id;
                     entry.roundId ??= parent?.roundId;
                 }
             }

@@ -40,6 +40,46 @@ const run=(p,manual=false)=>runMomentPhoto(p,"private-prompt",false,manual);
 let requests=[], reply;
 global.fetch=async(url,opts)=>{requests.push([url,opts.method||"GET"]);return reply(url,opts)};
 const success=()=>new Response(' @@RESULT@@{"httpStatus":200,"b64":"YWJj","source":"base64","upstreamStatus":200}');
+async function checkUnconfirmed() {
+    const {readPhotoDiagnostics,photoUnconfirmed}=imports["./moment-photo"];
+    const {unresolvedImages}=load("diagnostic-issues");
+    const post=make("stale"), target={kind:"moment",sessionId:"",objectId:post.id};
+    post.photoGenerationStatus="pending";
+    const row={...target,id:"attempt",attempt:1,outcome:"pending",at:Date.now()-7200000,
+        stages:[{name:"收到站点响应头",http:200,elapsed:100}]};
+    let rows=[row];
+    imports["./image-diagnostics"].loadImageDiagnostics=async()=>rows;
+    const issues=async()=>unresolvedImages(await readPhotoDiagnostics(target));
+    assert.equal((await issues())[0].outcome,"unconfirmed");
+    assert.ok(photoUnconfirmed(post));
+    assert.equal(row.outcome,"pending");
+    assert.equal((await issues()).length,1);
+    post.photoAttemptId="other";
+    assert.equal((await issues()).length,0);
+    post.photoAttemptId=row.id;
+    row.stages.push({name:"保存图片",elapsed:Date.now()-row.at});
+    assert.equal((await issues()).length,0);
+    row.stages.pop();
+    post.photoUrl="asset://late";
+    assert.equal((await issues()).length,0);
+    delete post.photoUrl;
+    rows=[row,{...row,id:"success",attempt:2,retryOf:row.id,outcome:"complete"}];
+    assert.equal((await issues()).length,0);
+    rows=[row];
+    assert.equal(requests.length,0);
+    let release;
+    reply=()=>new Promise(resolve=>{release=()=>resolve(success())});
+    const running=run(post);
+    for(let i=0;i<50&&!release;i++) await new Promise(resolve=>setTimeout(resolve,5));
+    assert.ok(release);
+    assert.equal((await issues()).length,0);
+    assert.equal(requests.length,1);
+    release();
+    await running;
+    assert.equal((await issues()).length,0);
+    assert.equal(posts.find(p=>p.id===post.id).photoGenerationStatus,"generated");
+    assert.equal(requests.length,1);
+}
 async function checkPostTasks() {
     const engine = fs.readFileSync("lib/moments-engine.ts","utf8");
     const source = ts.createSourceFile("moments-engine.ts", engine, ts.ScriptTarget.Latest);
@@ -166,6 +206,8 @@ async function checkPostTasks() {
     assert.equal(requests.length,1);
     assert.match(requests[0][0],/^https:\/\/proxy\.invalid/);
     log.clearPhotoLogs(); assert.equal(log.photoLogs().length,0);
-    console.log("PASS tagged post and side actions, missing character/API, scheduled/immediate post linkage, duplicate, invalid, HTTP 429, single POST, proxy, direct download failure, broken stream, concurrent retry, asset reuse, chat compatibility and log privacy");
+    requests=[]; settings.requestMode="server";
+    await checkUnconfirmed();
+    console.log("PASS stale pending, late success, no auto retry, tagged post and side actions, missing character/API, scheduled/immediate post linkage, duplicate, invalid, HTTP 429, single POST, proxy, direct download failure, broken stream, concurrent retry, asset reuse, chat compatibility and log privacy");
 })().catch(e=>{console.error(e);process.exitCode=1});
 

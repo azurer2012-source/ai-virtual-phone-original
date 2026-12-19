@@ -53,7 +53,7 @@ import { bgSetInterval } from "./bg-timer";
 import { sendBrowserNotification } from "./browser-notification";
 import { buildTwoLevelMomentThreads } from "./moments-comment-threading";
 import { DEFAULT_MOMENTS_BILINGUAL_PROMPT, resolveBilingualPrompt } from "./bilingual-prompt-defaults";
-import { runMomentPhoto } from "./moment-photo";
+import { refreshPendingPhotos, runMomentPhoto } from "./moment-photo";
 import { getChatImageFromIndexedDB } from "./chat-asset-storage";
 import {
     getVisibleMomentCommentsForCharacter,
@@ -78,11 +78,13 @@ const firingSet = new Set<string>();
 export function startMomentsService() {
     if (started) return;
     started = true;
+    document.addEventListener("visibilitychange", refreshPendingPhotos);
     staggerOverduePosts();
     startReactionPoll(); // unified poll handles both reactions AND scheduled posts
 }
 
 export function stopMomentsService() {
+    document.removeEventListener("visibilitychange", refreshPendingPhotos);
     stopReactionPoll();
     started = false;
 }
@@ -1421,6 +1423,7 @@ function stopReactionPoll() {
 }
 
 function pollPendingReactions() {
+    refreshPendingPhotos();
     // Check scheduled posts
     pollScheduledPosts();
 

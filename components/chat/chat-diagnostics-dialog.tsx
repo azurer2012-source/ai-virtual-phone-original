@@ -5,7 +5,8 @@ import { useEffect, useLayoutEffect, useId, useRef, useState, type KeyboardEvent
 import { diagnosticsForMessage, isUnreadProactiveFailure, loadChatDiagnostics, markProactiveFailuresSeen, type ChatDiagnostic, type DiagnosticMessageTarget, type DiagnosticMode } from "@/lib/chat-diagnostic-trace";
 import { getCacheDiagnostics, getOpusLedger } from "@/lib/cache-diagnostics";
 import { loadMcpDiagnostics } from "@/lib/mcp-diagnostics";
-import { loadImageDiagnostics, type ImageDiagnostic, type ImageDiagnosticTarget } from "@/lib/image-diagnostics";
+import { readPhotoDiagnostics } from "@/lib/moment-photo";
+import type { ImageDiagnostic, ImageDiagnosticTarget } from "@/lib/image-diagnostics";
 import { CacheDiagnosticsPanel } from "./cache-diagnostics-panel";
 import { failedStep, linkedRetry, roundIssues, unresolvedImages } from "@/lib/diagnostic-issues";
 import { MemoryDetail, RequestDiagnosticDetail } from "./request-diagnostic-detail";
@@ -34,7 +35,7 @@ const obLabels = { blocked: "已有相似成功记录，已拦截", existing: "�
     unknown: "写入结果未确认", failed: "调用失败", complete: "完成", cancelled: "已取消" };
 
 const labels: Record<string, string> = {
-    pending: "进行中或页面已中断", complete: "完成", failed: "失败", cancelled: "已取消",
+    unconfirmed: "结果未确认", pending: "进行中或页面已中断", complete: "完成", failed: "失败", cancelled: "已取消",
     partial: "部分失败", network_error: "网络错误", interrupted: "响应中断",
     http_error: "响应报错", empty: "无响应体", diagnostic_limit: "超过用量读取上限", skipped: "未提交",
     no_output: "未产出回复",
@@ -227,7 +228,7 @@ export function ChatDiagnosticsDialog({ inline = false, away = false, sessionId,
             };
             void Promise.all([
                 imageTarget ? [] : read("聊天轮次", () => loadChatDiagnostics(sessionId)),
-                read("图片生成", () => loadImageDiagnostics(imageTarget)),
+                read("图片生成", () => readPhotoDiagnostics(imageTarget)),
                 imageTarget ? [] : read("OB 重试", loadObRetryTasks),
                 globalView ? read("朋友圈发帖", loadMomentPostTasks) : [],
             ]).then(([rows, imageRows, saved, postRows]) => {
@@ -456,13 +457,15 @@ export function ChatDiagnosticsDialog({ inline = false, away = false, sessionId,
         const retryAttempt = images.find(previous => previous.id === image.retryOf)?.attempt;
         return <details key={image.id} data-record={image.id} open={expanded || selectedRequestId === image.id || undefined} className="chat-diagnostics-entry">
             <summary>
-                {code && <>{code} · </>}{image.kind === "moment" ? "朋友圈配图" : "聊天生图"} · {labels[image.outcome]}
+                {code && <>{code} · </>}{image.outcome === "unconfirmed" ? "朋友圈 · 配图结果未确认"
+                    : (image.kind === "moment" ? "朋友圈配图" : "聊天生图") + " · " + labels[image.outcome]}
                 {image.outcome === "failed" && reason && " · " + reason}
                 {image.manual && " · 手动生成"}
                 {image.retryOf && (retryAttempt ? ` · 重试第 ${retryAttempt} 次` : " · 上次记录已过期")}
                 {contextLine(author, image.at)}
             </summary>
             <div className="my-2">第 {image.attempt} 次尝试</div>
+            {image.outcome === "unconfirmed" && <p>未收到最终结果。请先核对是否出图或扣费，再决定是否手动重试。</p>}
             {globalView && !selectedRoundId && image.roundId && rounds?.some(round => round.id === image.roundId) &&
                 <button type="button" className="ui-btn" onClick={() => {
                     setSelectedRoundId(image.roundId);
@@ -487,7 +490,7 @@ export function ChatDiagnosticsDialog({ inline = false, away = false, sessionId,
         const attempts = target ? images.filter(img => img.kind === "moment" && img.objectId === target.objectId) : [];
         const latest = attempts.find(item => item.outcome !== "skipped" && item.outcome !== "cancelled") ?? attempts[0];
         const photoAlert = latest && imageAlert(latest);
-        const focus = attempts.find(item => item.outcome === "failed" || item.outcome === "complete") ?? latest;
+        const focus = attempts.find(item => item.outcome === "unconfirmed" || item.outcome === "failed" || item.outcome === "complete") ?? latest;
         const author = loadCharacters().find(c => c.id === task.characterId)?.name || "角色不可用";
         return <details key={task.id} data-record={task.id} className="chat-diagnostics-entry">
             <summary>

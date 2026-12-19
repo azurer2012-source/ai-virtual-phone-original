@@ -1,11 +1,68 @@
-import { generateImageAsset } from "./image-generation-service";
+import { generateImageAsset, IMAGE_REQUEST_TIMEOUT_MS } from "./image-generation-service";
 import { saveChatImageToIndexedDB } from "./chat-asset-storage";
 import { startPhotoLog, type PhotoTrace } from "./moment-photo-log";
 import { loadMomentPosts, updateMomentPost, persistMomentPhoto } from "./moments-storage";
 import type { MomentPost } from "./moments-types";
-import { imageFailureCategory, startImageDiagnostic } from "./image-diagnostics";
+import { imageFailureCategory, startImageDiagnostic, loadImageDiagnostics, type ImageDiagnostic, type ImageDiagnosticTarget } from "./image-diagnostics";
 
 const active = new Set<string>();
+// A stale snapshot is not proof that the upstream failed. Never overwrite a late result.
+const uncertain = new Map<string, string>();
+const changed = "moment-photo-status";
+export function subscribePhotoStatus(listener: () => void) {
+    window.addEventListener(changed, listener);
+    return () => window.removeEventListener(changed, listener);
+}
+export function photoUnconfirmed(post: MomentPost) {
+    const attempt = uncertain.get(post.id);
+    return !!attempt && post.photoGenerationStatus === "pending" && !post.photoUrl &&
+        (!post.photoAttemptId || post.photoAttemptId === attempt);
+}
+
+export async function readPhotoDiagnostics(target?: ImageDiagnosticTarget) {
+    const rows = await loadImageDiagnostics(target);
+    if (target?.kind === "chat") return rows;
+    const latest = new Map<string, ImageDiagnostic>();
+    for (const row of rows) {
+        if (row.kind !== "moment" || row.outcome === "skipped") continue;
+        if ((latest.get(row.objectId)?.attempt ?? 0) < row.attempt) latest.set(row.objectId, row);
+    }
+    const stale = [...latest.values()].filter(row => row.outcome === "pending" &&
+        Date.now() - row.at - (row.stages.at(-1)?.elapsed ?? 0) >= IMAGE_REQUEST_TIMEOUT_MS + 30_000);
+    if (!stale.length && !uncertain.size) return rows;
+    const held = new Set<string>();
+    if (stale.length && typeof navigator !== "undefined" && navigator.locks?.query) {
+        const locks = await navigator.locks.query();
+        for (const lock of locks.held ?? []) if (lock.name) held.add(lock.name);
+    }
+    const pending = new Map(loadMomentPosts().filter(p => !p.photoUrl && p.photoGenerationStatus === "pending").map(p => [p.id, p]));
+    const next = new Map<string, string>();
+    for (const row of stale) {
+        const post = pending.get(row.objectId);
+        if (!post || (post.photoAttemptId && post.photoAttemptId !== row.id) ||
+            active.has(post.id) || held.has("float-photo-" + post.id)) continue;
+        next.set(post.id, row.id);
+    }
+    let dirty = false;
+    for (const id of uncertain.keys()) {
+        if ((!target || target.objectId === id) && !next.has(id)) dirty = uncertain.delete(id) || dirty;
+    }
+    for (const [id, attempt] of next) {
+        if (uncertain.get(id) !== attempt) {
+            uncertain.set(id, attempt);
+            dirty = true;
+        }
+    }
+    if (dirty) window.dispatchEvent(new Event(changed));
+    return rows.map(row => next.get(row.objectId) === row.id ? { ...row, outcome: "unconfirmed" as const } : row);
+}
+
+export function refreshPendingPhotos() {
+    if (document.visibilityState === "hidden") return;
+    if (!uncertain.size && !loadMomentPosts().some(p => p.photoGenerationStatus === "pending" && !p.photoUrl)) return;
+    void readPhotoDiagnostics().catch(() => { /* Retry on foreground or the next poll. */ });
+}
+
 // A storage failure can be retried without another POST while this page stays open.
 type Saved = { description: string; reference: boolean; blob: Blob; prompt: string; asset?: string };
 const recoverable = new Map<string, Saved>();
@@ -31,10 +88,9 @@ export async function runMomentPhoto(post: MomentPost, description: string, refe
         let stage = "准备配图";
         const trace: PhotoTrace = (step, status) => { stage = step; log(step, status); diagnostic.trace(step, status); };
         trace(stage);
-        if (manual) {
-            updateMomentPost(id, { photoGenerationStatus: "pending", photoGenerationError: undefined });
-            notify();
-        }
+        updateMomentPost(id, { photoGenerationStatus: "pending", photoAttemptId: diagnostic.id, photoGenerationError: undefined });
+        if (uncertain.delete(id)) window.dispatchEvent(new Event(changed));
+        if (manual) notify();
         try {
             let saved = recoverable.get(id);
             if (saved && saved.description === description && saved.reference === reference) {

@@ -29,7 +29,7 @@ export function unresolvedImages(images: ImageDiagnostic[]) {
     const byId = new Map(images.map(image => [image.id, image]));
     const superseded = new Set<string>();
     for (const image of images) {
-        if (image.outcome !== "complete" && image.outcome !== "failed") continue;
+        if (image.outcome !== "complete" && image.outcome !== "failed" && image.outcome !== "unconfirmed") continue;
         let parent = image.retryOf;
         while (parent && !superseded.has(parent)) {
             const previous = byId.get(parent);
@@ -39,5 +39,5 @@ export function unresolvedImages(images: ImageDiagnostic[]) {
             parent = previous.retryOf;
         }
     }
-    return images.filter(image => image.outcome === "failed" && !superseded.has(image.id));
+    return images.filter(image => (image.outcome === "failed" || image.outcome === "unconfirmed") && !superseded.has(image.id));
 }

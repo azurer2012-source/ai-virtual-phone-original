@@ -15,6 +15,8 @@ import {
   normalizeNovelAiSteps,
 } from "./novelai-image-config";
 
+export const IMAGE_REQUEST_TIMEOUT_MS = 180_000;
+
 export type ImageGenerationResult = {
   mediaRef: string;
   dataUrl: string;
@@ -425,7 +427,7 @@ async function generateImageViaServer(params: {
   const controller = new AbortController();
   const onOuterAbort = () => controller.abort();
   if (signal) signal.addEventListener("abort", onOuterAbort, { once: true });
-  const totalTimer = setTimeout(() => controller.abort(), 180_000);
+  const totalTimer = setTimeout(() => controller.abort(), IMAGE_REQUEST_TIMEOUT_MS);
   try {
     // x-stream-heartbeat:服务端以心跳流响应,真正的结果附在流末尾的 @@RESULT@@ 标记后。
     // 避免托管平台对缓冲响应的 10~26s 超时把慢生图(30~120s)掐成 504。
@@ -549,7 +551,7 @@ async function generateNovelAiDirect(params: {
   const controller = new AbortController();
   const onOuterAbort = () => controller.abort();
   if (signal) signal.addEventListener("abort", onOuterAbort, { once: true });
-  const totalTimer = setTimeout(() => controller.abort(), 180_000);
+  const totalTimer = setTimeout(() => controller.abort(), IMAGE_REQUEST_TIMEOUT_MS);
 
   try {
     const res = await fetch(url, { method: "POST", headers, body, signal: controller.signal });
@@ -603,7 +605,7 @@ async function generateNovelAiViaServer(params: {
   const controller = new AbortController();
   const onOuterAbort = () => controller.abort();
   if (signal) signal.addEventListener("abort", onOuterAbort, { once: true });
-  const totalTimer = setTimeout(() => controller.abort(), 180_000);
+  const totalTimer = setTimeout(() => controller.abort(), IMAGE_REQUEST_TIMEOUT_MS);
 
   try {
     const resolution = getNovelAiResolution(preset.resolution);
