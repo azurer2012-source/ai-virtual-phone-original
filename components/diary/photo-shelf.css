@@ -1,7 +1,7 @@
 .photo-shelf {
   display: grid;
   grid-template-columns: repeat(2, minmax(0,1fr));
-  align-items: start;
+  align-items: stretch;
   gap: clamp(40px, 11vw, 64px) clamp(28px, 8vw, 46px);
   padding: clamp(32px, 9vw, 50px) clamp(26px, 7vw, 42px) 28px;
   overflow: clip;
@@ -62,6 +62,7 @@
   overflow-wrap: anywhere;
 }
 .shelf-caption {
+  margin-top: auto;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -72,10 +73,10 @@
   line-height: 1.5;
 }
 .shelf-caption > * { white-space: nowrap; }
-.shelf-caption time { margin-left: auto; }
-.shelf-print[data-plant="flax"] .shelf-caption { padding-left: 10%; }
-.shelf-print[data-plant="wheat"] .shelf-caption { padding-left: 15%; }
-.shelf-print[data-plant="lavender"] .shelf-caption { padding-right: 10%; }
+.shelf-caption:has(time) {
+  padding-inline: 15%;
+  justify-content: space-between;
+}
 .shelf-print[data-plant] .shelf-plant {
   position: absolute;
   aspect-ratio: 1;
