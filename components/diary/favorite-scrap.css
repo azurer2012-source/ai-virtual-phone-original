@@ -77,7 +77,7 @@
 }
 .favorite-scrap:nth-child(4n+3) {
   --edge: url("/diary/tear-2.webp");
-  --paper: linear-gradient(101deg, #fffdf6 43%, #f2efe7 49%, #fffef9 50%, #faf8f1 57%);
+  --paper: linear-gradient(101deg, #fdfbf4 43%, #f8f6ef 49%, #fefcf6 50%, #fbf9f2 57%);
 }
 .favorite-scrap:nth-child(4n) {
   --edge: url("/diary/tear-3.webp");
